@@ -352,7 +352,7 @@ export class WhatsAppAutoReplyEngine {
       // Swipe-to-transcribe on Voice Note / Audio
       if (quotedMessage.mediaType === "audio" || !!quotedMessage.rawQuotedMessage?.audioMessage) {
         const isVoiceQuestionIntent =
-          /^(?:\?+|\.+|kya\s*bola|kya\s*hai|batao|transcribe|read|padho|sunao|summary|explain|voice|audio|suno|kya\s*bol\s*raha|batao\s*kya|translate|dekho)/i.test(cleanText) ||
+          /^(?:\?+|\.+|kya\s*bola|kya\s*hai|batao|transcribe|transcript|stt|text|read|padho|sunao|summary|explain|voice|audio|suno|kya\s*bol\s*raha|batao\s*kya|translate|dekho)/i.test(cleanText) ||
           cleanText.length <= 25 ||
           cleanText.includes("friday") ||
           cleanText.includes("summary");
@@ -516,11 +516,11 @@ TONE & STYLE (STRICT WHATSAPP FORMATTING):
 
     for (const model of WhatsAppAutoReplyEngine.AUTO_REPLY_MODEL_CHAIN) {
       try {
-        const response = await withTimeout(
+        const response: any = await withTimeout(
           ai.models.generateContent({ model, contents: prompt }),
           8000
         );
-        const reply = response.text?.trim();
+        const reply = response?.text?.trim();
         if (reply) {
           console.log(`[WhatsAppAutoReply] Auto-reply generated using ${model}`);
           const { aiAdvancedLearningService } = await import("../aiAdvancedLearningService");
@@ -660,7 +660,9 @@ TONE & STYLE (STRICT WHATSAPP FORMATTING):
     sendMsgFn: (jid: string, text: string, incomingText?: string, key?: any) => Promise<any>,
     sendPhotoFn: (target: string, imageSource: string | Buffer, caption?: string, key?: any) => Promise<any>,
     allCommandsCard: string,
-    handleQuotedFn: (jid: string, text: string, q: QuotedMessageContext, key: any) => Promise<boolean>
+    handleQuotedFn: (jid: string, text: string, q: QuotedMessageContext, key: any) => Promise<boolean>,
+    sendVoiceFn?: (jid: string, buffer: Buffer, key?: any, mime?: string) => Promise<any>,
+    isVoiceInput: boolean = false
   ): Promise<void> {
     const fallbackText = () => {
       return `Main sun rahi hoon ${senderName}! Main Friday hoon — DK Boss ki AI assistant. DK abhi thode busy hain, agar koi important kaam hai to batayein main unhe note karwa dungi! 👍`;
@@ -961,12 +963,26 @@ RULES FOR GROUP REPLIES:
 
     for (const model of WhatsAppAutoReplyEngine.AUTO_REPLY_MODEL_CHAIN) {
       try {
-        const response = await withTimeout(
+        const response: any = await withTimeout(
           ai.models.generateContent({ model, contents: prompt }),
           8000
         );
-        const reply = response.text?.trim();
+        const reply = response?.text?.trim();
         if (reply) {
+          if (isVoiceInput && sendVoiceFn) {
+            try {
+              const { voiceBridgeService } = await import("../voiceBridgeService");
+              const targetVoice = await voiceBridgeService.getBossGlobalVoice();
+              const speechRes = await voiceBridgeService.generateSpeech(reply, targetVoice, { isBoss: false, userPrompt: text });
+              if (speechRes && speechRes.buffer.length > 0) {
+                await sendVoiceFn(groupJid, speechRes.buffer, messageKey, speechRes.mimeType);
+                console.log(`[WhatsAppAutoReply] Voice Group Reply sent to "${groupName}" using ${model} for ${senderName}`);
+                return;
+              }
+            } catch (vErr) {
+              console.warn("[WhatsAppAutoReply] Voice generation failed in group, falling back to text:", vErr);
+            }
+          }
           await sendMsgFn(groupJid, reply, text, messageKey);
           console.log(`[WhatsAppAutoReply] Group Reply sent to "${groupName}" using ${model} for ${senderName}: "${reply}"`);
           return;

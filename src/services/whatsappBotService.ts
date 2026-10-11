@@ -687,7 +687,8 @@ class WhatsAppBotService {
     replyJid: string,
     rawText: string,
     quotedMessage: QuotedMessageContext,
-    messageKey: any
+    messageKey: any,
+    isVoiceInput: boolean = false
   ): Promise<boolean> {
     return whatsappMediaRouter.handleQuotedMediaSummary(
       replyJid,
@@ -697,7 +698,8 @@ class WhatsAppBotService {
       this.sock,
       (j, t, inT, k) => this.sendHumanLikeMessage(j, t, inT, k),
       (j, c, k, fb) => this.sendSafeMediaMessage(j, c, k, fb),
-      (j, b, k, m) => this.sendVoiceMessage(j, b, k, m)
+      (j, b, k, m) => this.sendVoiceMessage(j, b, k, m),
+      isVoiceInput
     );
   }
 
@@ -1579,7 +1581,9 @@ class WhatsAppBotService {
                                 (j, t, inT, k) => this.sendHumanLikeMessage(j, t, inT, k),
                                 (j, img, cap, k) => this.sendPhotoMessage(j, img, cap, k),
                                 this.getGroupSafeCommandsCard(),
-                                (j, rT, q, k) => this.handleQuotedMediaSummary(j, rT, q, k)
+                                (j, rT, q, k) => this.handleQuotedMediaSummary(j, rT, q, k, true),
+                                (j, b, k, m) => this.sendVoiceMessage(j, b, k, m),
+                                true
                               );
                             }
                             continue;
@@ -1691,6 +1695,48 @@ class WhatsAppBotService {
                               timestamp: Date.now(),
                             });
                           } catch {}
+
+                          // Check if non-owner quoted a message with voice (e.g. swipe to read)
+                          if (quotedMessage && quotedMessage.isReply) {
+                            try {
+                              const handled = await this.handleQuotedMediaSummary(replyJid, transcribed, quotedMessage, msg.key, true);
+                              if (handled) continue;
+                            } catch (qErr) {
+                              console.warn("[WhatsAppBot] Non-owner quoted voice error:", qErr);
+                            }
+                          }
+
+                          // Non-owner voice reply: Always respond in voice using Google Gemini TTS!
+                          if (this.autoReplyEnabled && this.sock && this.isConnected) {
+                            try {
+                              const replyText = await whatsappAutoReplyEngine.generateSmartAutoReply(
+                                senderName,
+                                senderPhone,
+                                transcribed,
+                                true,
+                                undefined,
+                                quotedMessage
+                              );
+
+                              if (replyText && replyText.trim()) {
+                                const { voiceBridgeService } = await import("./voiceBridgeService");
+                                const targetVoice = await voiceBridgeService.getBossGlobalVoice();
+                                const speechRes = await voiceBridgeService.generateSpeech(
+                                  replyText,
+                                  targetVoice,
+                                  { isBoss: false, userPrompt: transcribed }
+                                );
+                                if (speechRes && speechRes.buffer.length > 0) {
+                                  await this.sendVoiceMessage(replyJid, speechRes.buffer, msg.key, speechRes.mimeType);
+                                } else {
+                                  await this.sendHumanLikeMessage(replyJid, replyText, transcribed, msg.key);
+                                }
+                              }
+                            } catch (replyErr) {
+                              console.warn("[WhatsAppBot] Non-owner voice auto-reply error:", replyErr);
+                            }
+                          }
+                          continue;
                         }
                       }
                     } catch (sttErr) {
@@ -1896,6 +1942,22 @@ class WhatsAppBotService {
               async (batch) => {
                 // Real-time relay alert to Boss WhatsApp
                 this.alertOwnerIncomingMessage(batch.senderName, batch.senderPhone, batch.combinedText).catch(() => {});
+
+                // 0. Quoted Reply Interceptor (Swipe-to-transcribe on Voice Note or swipe-to-read)
+                if (batch.quotedMessage && batch.quotedMessage.isReply) {
+                  try {
+                    const handledQuoted = await this.handleQuotedMediaSummary(
+                      replyJid,
+                      batch.combinedText,
+                      batch.quotedMessage,
+                      batch.latestMessageKey,
+                      false
+                    );
+                    if (handledQuoted) return;
+                  } catch (qErr) {
+                    console.warn("[WhatsAppBot] Non-owner quoted message handling error:", qErr);
+                  }
+                }
 
                 // 1. Check if Girlfriend mode is active for this chat
                 if (this.isGirlfriendModeActive(replyJid)) {
@@ -2237,7 +2299,7 @@ class WhatsAppBotService {
     // 0. Quoted Swipe-to-Reply Media / Document / Photo Summary Engine (Priority Interceptor for Quoted Media)
     if (quotedMessage && quotedMessage.isReply) {
       try {
-        const handledQuoted = await this.handleQuotedMediaSummary(replyJid, rawText, quotedMessage, messageKey);
+        const handledQuoted = await this.handleQuotedMediaSummary(replyJid, rawText, quotedMessage, messageKey, isVoiceInput);
         if (handledQuoted) return;
       } catch (recentMediaErr) {
         console.warn("[WhatsAppBot] Direct quoted media handler error:", recentMediaErr);

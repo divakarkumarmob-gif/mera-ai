@@ -20,8 +20,8 @@ describe("VoiceBridgeService — Google Gemini Flash TTS Priority Implementation
 
   it("should have correct Google Gemini TTS priority list in order: 3.1 Flash, 2.5 Flash, 3.8 Flash Lite, 3.8 Flash", () => {
     expect(GEMINI_TTS_PRIORITY_MODELS).toEqual([
-      "gemini-3.1-flash-tts-preview",
-      "gemini-2.5-flash-preview-tts",
+      "gemini-3.1-flash-tts",
+      "gemini-2.5-flash-tts",
       "gemini-3.8-flash-lite-tts",
       "gemini-3.8-flash-tts",
     ]);
@@ -111,10 +111,10 @@ describe("VoiceBridgeService — Google Gemini Flash TTS Priority Implementation
     const res = await service.geminiTTS("Namaste Friday", "female");
 
     expect(res).not.toBeNull();
-    expect(res?.modelUsed).toBe("gemini-3.1-flash-tts-preview");
+    expect(res?.modelUsed).toBe("gemini-3.1-flash-tts");
     expect(res?.mimeType).toBe("audio/wav");
     expect(requestedUrls.length).toBe(1);
-    expect(requestedUrls[0]).toContain("gemini-3.1-flash-tts-preview");
+    expect(requestedUrls[0]).toContain("gemini-3.1-flash-tts");
   });
 
   it("should fallback through priority chain (3.1 -> 2.5 -> 3.8 lite -> 3.8 flash) when earlier models fail", async () => {
@@ -168,8 +168,8 @@ describe("VoiceBridgeService — Google Gemini Flash TTS Priority Implementation
     expect(res?.modelUsed).toBe("gemini-3.8-flash-lite-tts");
     expect(res?.mimeType).toBe("audio/wav");
     // Verify requested models tried in correct order
-    expect(requestedModels[0]).toBe("gemini-3.1-flash-tts-preview");
-    expect(requestedModels).toContain("gemini-2.5-flash-preview-tts");
+    expect(requestedModels[0]).toBe("gemini-3.1-flash-tts");
+    expect(requestedModels).toContain("gemini-2.5-flash-tts");
     expect(requestedModels).toContain("gemini-3.8-flash-lite-tts");
   });
 
@@ -178,7 +178,7 @@ describe("VoiceBridgeService — Google Gemini Flash TTS Priority Implementation
     const geminiSpy = vi.spyOn(service, "geminiTTS").mockResolvedValue({
       buffer: dummyWav,
       mimeType: "audio/wav",
-      modelUsed: "gemini-3.1-flash-tts-preview",
+      modelUsed: "gemini-3.1-flash-tts",
     });
 
     const elevenSpy = vi.spyOn(service, "elevenLabsTTS");

@@ -5,8 +5,8 @@ import { humanSpeechProsodyEngine } from "./humanSpeechProsodyEngine";
 import { getMessengerGeminiKey } from "./geminiKeyPoolService";
 
 export const GEMINI_TTS_PRIORITY_MODELS = [
-  "gemini-3.1-flash-tts-preview",
-  "gemini-2.5-flash-preview-tts",
+  "gemini-3.1-flash-tts",
+  "gemini-2.5-flash-tts",
   "gemini-3.8-flash-lite-tts",
   "gemini-3.8-flash-tts",
 ] as const;
@@ -328,8 +328,8 @@ export class VoiceBridgeService {
   /**
    * Primary Text-to-Speech (TTS) Engine using Google Gemini REST Endpoints
    * Priority Order based on Google documentation & user specification:
-   * 1. 3.1 Flash TTS (gemini-3.1-flash-tts-preview / gemini-3.1-flash-tts)
-   * 2. 2.5 Flash TTS (gemini-2.5-flash-preview-tts / gemini-2.5-flash-tts)
+   * 1. 3.1 Flash TTS (gemini-3.1-flash-tts)
+   * 2. 2.5 Flash TTS (gemini-2.5-flash-tts)
    * 3. 3.8 Flash Lite TTS (gemini-3.8-flash-lite-tts)
    * 4. 3.8 Flash TTS (gemini-3.8-flash-tts)
    *
@@ -362,9 +362,9 @@ export class VoiceBridgeService {
       ? [[modelOverride]]
       : [
           // 1. 3.1 Flash TTS
-          ["gemini-3.1-flash-tts-preview", "gemini-3.1-flash-tts"],
+          ["gemini-3.1-flash-tts"],
           // 2. 2.5 Flash TTS
-          ["gemini-2.5-flash-preview-tts", "gemini-2.5-flash-tts"],
+          ["gemini-2.5-flash-tts"],
           // 3. 3.8 Flash Lite TTS
           ["gemini-3.8-flash-lite-tts"],
           // 4. 3.8 Flash TTS

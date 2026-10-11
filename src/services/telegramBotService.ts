@@ -3783,6 +3783,93 @@ This format MUST be used:
 
         console.log(`[TelegramBot] Voice Transcribed from ${senderName}: "${transcribedText}"`);
 
+        // Check if user swiped-up / replied to another message using Voice (Swipe-to-Read Aloud)
+        if (repliedMsg) {
+          const quotedText = repliedMsg.text || repliedMsg.caption;
+          const quotedVoice = repliedMsg.voice || repliedMsg.audio;
+          const quotedPhoto = repliedMsg.photo;
+          const quotedDoc = repliedMsg.document;
+
+          // Case 1: Swiped on Text Message with Voice -> Read it aloud in voice using Google Gemini TTS!
+          if (quotedText && quotedText.trim()) {
+            await this.sendChatAction(chatId, "record_voice");
+            const cleanPrompt = transcribedText.toLowerCase().trim();
+            const isExplicitExplain = /(?:samjhao|explain|matlab|tarjuma|kya\s*likha\s*hai|kya\s*keh\s*raha|summary|summarize)/i.test(cleanPrompt);
+            const targetLangMatch = cleanPrompt.match(/\b(?:in|to|me|mein)?\s*(hindi|english|bengali|bangla|marathi|gujarati|punjabi|urdu|tamil|telugu|kannada|malayalam|french|spanish|german|japanese|russian|arabic|chinese)\b/i);
+            const targetLanguage = targetLangMatch ? targetLangMatch[1].trim() : null;
+
+            let speechText = quotedText;
+            if (isExplicitExplain || targetLanguage) {
+              const explanation = await this.generateSmartAiReply(
+                chatId,
+                senderName,
+                `User swiped on this quoted text: "${quotedText}". User asked in voice: "${transcribedText}". ${targetLanguage ? `Explain/translate in ${targetLanguage}.` : "Explain clearly in natural conversational Hindi."} Give a concise spoken 1-2 sentence response explaining what it says without asterisks or markdown.`,
+                isOwner,
+                isGroup ? { id: chatId, title: msg.chat?.title } : undefined
+              );
+              if (explanation) speechText = explanation;
+            }
+
+            try {
+              const targetVoice = await voiceBridgeService.getBossGlobalVoice();
+              const speechRes = await voiceBridgeService.generateSpeech(speechText, targetVoice, { isBoss: isOwner, userPrompt: transcribedText });
+              if (speechRes && speechRes.buffer.length > 0) {
+                await this.sendVoice(chatId, speechRes.buffer, "🎙️ Friday Audio Response");
+                await this.sendMessage(chatId, `🔊 *Quoted message voice me padh kar suna diya!* \n\n"${quotedText}"`);
+                return;
+              }
+            } catch (vErr) {
+              console.warn("[TelegramBot] Swipe voice read TTS error:", vErr);
+            }
+          } else if (quotedPhoto || quotedDoc) {
+            // Case 2: Swiped on Photo/Doc with Voice -> Extract/summarize & speak in voice!
+            try {
+              await this.sendChatAction(chatId, "typing");
+              const photoFileId = quotedPhoto ? quotedPhoto[quotedPhoto.length - 1].file_id : quotedDoc.file_id;
+              const { buffer: mediaBuf } = await this.downloadFile(photoFileId);
+              const summary = await visionMemoryService.generateMediaSummary(
+                mediaBuf,
+                quotedPhoto ? "image/jpeg" : (quotedDoc.mime_type || "application/pdf"),
+                transcribedText,
+                quotedDoc?.file_name,
+                String(chatId)
+              );
+
+              const targetVoice = await voiceBridgeService.getBossGlobalVoice();
+              const speechRes = await voiceBridgeService.generateSpeech(summary, targetVoice, { isBoss: isOwner, userPrompt: transcribedText });
+              if (speechRes && speechRes.buffer.length > 0) {
+                await this.sendVoice(chatId, speechRes.buffer, "🎙️ Friday Audio Response");
+              }
+              await this.sendHumanLikeMessage(chatId, summary);
+              return;
+            } catch (mediaErr) {
+              console.warn("[TelegramBot] Quoted media voice read error:", mediaErr);
+            }
+          } else if (quotedVoice) {
+            // Case 3: Swiped on Audio with Voice -> Transcribe quoted voice & answer in voice!
+            try {
+              const { buffer: qVoiceBuf } = await this.downloadFile(quotedVoice.file_id);
+              const quotedTranscribed = await voiceBridgeService.transcribeAudio(qVoiceBuf, quotedVoice.mime_type || "audio/ogg", "q_voice.ogg");
+              const aiAnswer = await this.generateSmartAiReply(
+                chatId,
+                senderName,
+                `Quoted voice message said: "${quotedTranscribed}". User asked in voice: "${transcribedText}". Answer helpfully in sweet conversational Hindi.`,
+                isOwner,
+                isGroup ? { id: chatId, title: msg.chat?.title } : undefined
+              );
+              await this.sendHumanLikeMessage(chatId, `🎙️ *Quoted Audio:* "${quotedTranscribed}"\n\n${aiAnswer}`);
+              const targetVoice = await voiceBridgeService.getBossGlobalVoice();
+              const speechRes = await voiceBridgeService.generateSpeech(aiAnswer, targetVoice, { isBoss: isOwner, userPrompt: transcribedText });
+              if (speechRes && speechRes.buffer.length > 0) {
+                await this.sendVoice(chatId, speechRes.buffer, "🎙️ Friday Audio Response");
+              }
+              return;
+            } catch (qVoiceErr) {
+              console.warn("[TelegramBot] Quoted voice-on-voice error:", qVoiceErr);
+            }
+          }
+        }
+
         // Check if sender is in an active 1-on-1 bridge session
         const session = voiceBridgeService.getSession(chatId);
         if (session) {
@@ -3857,12 +3944,11 @@ This format MUST be used:
     if (repliedVoice && text) {
       const cleanReplyText = text.toLowerCase().trim();
       const isVoiceDecodeIntent =
-        /(?:kya\s*bol\s*raha|kya\s*keh\s*raha|decode|kya\s*hai|transcript|transcribe|sun\s*ke|sunao|summary|meaning|translate|batao|kya\s*bola)/i.test(cleanReplyText);
+        /(?:kya\s*bol\s*raha|kya\s*keh\s*raha|decode|kya\s*hai|transcript|transcribe|sun\s*ke|sunao|summary|meaning|translate|batao|kya\s*bola|\bstt\b|\btext\b|likho|likh\s*ke|\?+|audio\s*text)/i.test(cleanReplyText);
 
       if (isVoiceDecodeIntent) {
         try {
           await this.sendChatAction(chatId, "typing");
-          await this.sendMessage(chatId, "🎙️ *Quoted Voice Note / Audio decode & transcribe ho raha hai...* ⚡");
 
           const { buffer } = await this.downloadFile(repliedVoice.file_id);
           const transcribed = await voiceBridgeService.transcribeAudio(
@@ -3875,6 +3961,15 @@ This format MUST be used:
             await this.sendMessage(chatId, "⚠️ Is voice note / audio me aawaz saaf sunai nahi de rahi.");
             return;
           }
+
+          // Fast-Path: Pure STT transcription request (e.g. "transcript", "stt", "text", "kya bola", "?")
+          const isPureTranscript = /^(?:stt|transcript|transcribe|text|kya\s*bola|kya\s*keh\s*raha|kya\s*bol\s*raha|likho|likh\s*ke|\?+)$/i.test(cleanReplyText);
+          if (isPureTranscript) {
+            await this.sendMessage(chatId, `🎙️ *Voice Note Transcription (STT):*\n\n"${transcribed}"`);
+            return;
+          }
+
+          await this.sendMessage(chatId, "🎙️ *Quoted Voice Note / Audio decode & transcribe ho raha hai...* ⚡");
 
           // Detect target language requested
           const targetLangMatch = cleanReplyText.match(/\b(?:in|to|me|mein)?\s*(hindi|english|bengali|bangla|marathi|gujarati|punjabi|urdu|tamil|telugu|kannada|malayalam|french|spanish|german|japanese|russian|arabic|chinese)\b/i);
@@ -3923,6 +4018,28 @@ INSTRUCTIONS:
         } catch (e: any) {
           console.error("[TelegramBot] Error decoding replied voice note:", e);
           await this.sendMessage(chatId, `❌ Voice note decode karne me error: ${e?.message || e}`);
+          return;
+        }
+      }
+    }
+
+    // 2.56 Handle Reply-To Text Message with Read-Aloud Command ("voice me padho", "padh ke sunao")
+    if (repliedMsg?.text && text) {
+      const cleanReplyText = text.toLowerCase().trim();
+      const isReadAloudIntent =
+        /(?:voice\s*me\s*padho|padh\s*ke\s*sunao|padho|padh\s*ke|voice\s*me\s*bolo|read\s*aloud|speak\s*this|speak|aawaz\s*me|voice\s*me)/i.test(cleanReplyText);
+      if (isReadAloudIntent) {
+        try {
+          await this.sendChatAction(chatId, "record_voice");
+          const targetVoice = await voiceBridgeService.getBossGlobalVoice();
+          const speechRes = await voiceBridgeService.generateSpeech(repliedMsg.text, targetVoice, { isBoss: isOwner });
+          if (speechRes && speechRes.buffer.length > 0) {
+            await this.sendVoice(chatId, speechRes.buffer, "🎙️ Padh kar suna diya");
+            await this.sendMessage(chatId, `🔊 *Message voice me padh kar suna diya!*`);
+            return;
+          }
+        } catch (e: any) {
+          await this.sendMessage(chatId, `❌ Voice me padhne me error: ${e?.message || e}`);
           return;
         }
       }

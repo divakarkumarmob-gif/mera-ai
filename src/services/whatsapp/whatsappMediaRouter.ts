@@ -157,7 +157,8 @@ export class WhatsAppMediaRouter {
     sock: any,
     sendMsgFn: (jid: string, text: string, incomingText?: string, key?: any) => Promise<any>,
     sendMediaFn: (jid: string, content: any, key?: any, fallback?: string) => Promise<any>,
-    sendVoiceFn: (jid: string, buffer: Buffer, key?: any, mime?: string) => Promise<any>
+    sendVoiceFn: (jid: string, buffer: Buffer, key?: any, mime?: string) => Promise<any>,
+    isVoiceInput: boolean = false
   ): Promise<boolean> {
     const cleanText = rawText.toLowerCase().trim();
     const isSummaryIntent =
@@ -247,9 +248,17 @@ export class WhatsAppMediaRouter {
                 return true;
               }
 
+              // Fast Path: Pure STT transcription request (e.g. "transcript", "stt", "text", "kya bola", "?")
+              const isPureSTTIntent = /^(?:stt|transcript|transcribe|text|kya\s*bola|kya\s*keh\s*raha|kya\s*bol\s*raha|likho|likh\s*ke|\?+)$/i.test(cleanText);
+              if (isPureSTTIntent) {
+                const replyText = `🎙️ *Voice Note Transcription (STT):*\n\n"${transcribed}"`;
+                await sendMsgFn(replyJid, replyText, rawText, messageKey);
+                return true;
+              }
+
               const targetLangMatch = cleanText.match(/\b(?:in|to|me|mein|language)?\s*(hindi|english|bengali|bangla|marathi|gujarati|punjabi|urdu|tamil|telugu|kannada|malayalam|french|spanish|german|japanese|russian|arabic|chinese|italian|portuguese|korean)\b/i);
               const targetLanguage = targetLangMatch ? targetLangMatch[1].trim() : null;
-              const isVoiceOutputRequested = /\b(voice|audio|speak|bolo|sunao|bol\s*kar|bol\s*ke|padh\s*ke|voice\s*me)\b/i.test(cleanText);
+              const isVoiceOutputRequested = isVoiceInput || /\b(voice|audio|speak|bolo|sunao|bol\s*kar|bol\s*ke|padh\s*ke|voice\s*me)\b/i.test(cleanText);
 
               const { getWhatsAppGeminiKey } = await import("../geminiKeyPoolService");
               const apiKey = getWhatsAppGeminiKey();
@@ -493,7 +502,9 @@ CRITICAL INSTRUCTIONS:
         }
       }
 
-      const isVoiceRequested = /^(?:voice\s*me\s*padho|speak|padh\s*ke\s*sunao|voice\s*me\s*bolo|isko\s*bolo)$/i.test(cleanText);
+      const isVoiceRequested =
+        isVoiceInput ||
+        /(?:voice\s*me\s*padho|padh\s*ke\s*sunao|padho|padh\s*ke|voice\s*me\s*bolo|isko\s*bolo|bol\s*kar|bol\s*ke|aawaz\s*me|voice\s*me|speak|read\s*aloud|read)/i.test(cleanText);
       const isExplicitAnalysisRequested = /\b(?:summary\s*voice|analysis\s*voice|voice\s*summary|voice\s*analysis|summarize|tarjuma|kya\s*likha\s*hai|kya\s*likha\s*h|isko\s*explain\s*karo|isko\s*samjhao|iska\s*matlab\s*samjhao)\b/i.test(cleanText);
       const targetLangMatch = cleanText.match(/\b(?:in|to|me|mein|language)\s+(hindi|english|bengali|bangla|marathi|gujarati|punjabi|urdu|tamil|telugu|kannada|malayalam|french|spanish|german|japanese|russian|arabic|chinese|italian|portuguese|korean)\b/i);
       const targetLanguage = targetLangMatch ? targetLangMatch[1].trim() : null;
@@ -509,6 +520,9 @@ CRITICAL INSTRUCTIONS:
           const speechRes = await voiceBridgeService.generateSpeech(textToRead);
           if (speechRes && speechRes.buffer.length > 0) {
             await sendVoiceFn(replyJid, speechRes.buffer, messageKey, speechRes.mimeType);
+            if (!isVoiceInput) {
+              await sendMsgFn(replyJid, `🎙️ *Message voice me padh kar suna diya!*`, rawText, messageKey);
+            }
             return true;
           }
         } catch (vErr) {
