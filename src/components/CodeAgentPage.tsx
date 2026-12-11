@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
     X,
@@ -165,6 +165,8 @@ export default function CodeAgentPage({ onClose }: { onClose: () => void }) {
 
     // Derived active log request - cleanly updates on every poll, never gets stuck in closures
     const viewingLogReq = requests.find((r) => r.id === selectedLogReqId) || null;
+    const viewingDiffReqRef = useRef<CodeAgentRequest | null>(null);
+    viewingDiffReqRef.current = viewingDiffReq;
 
     const load = useCallback(async () => {
         try {
@@ -174,8 +176,9 @@ export default function CodeAgentPage({ onClose }: { onClose: () => void }) {
             setRequests(list);
 
             // Keep viewingDiffReq synced with live data
-            if (viewingDiffReq) {
-                const found = list.find((item) => item.id === viewingDiffReq.id);
+            const currentDiff = viewingDiffReqRef.current;
+            if (currentDiff) {
+                const found = list.find((item) => item.id === currentDiff.id);
                 if (found && found.generatedChanges) {
                     setViewingDiffReq(found);
                 }
@@ -185,12 +188,23 @@ export default function CodeAgentPage({ onClose }: { onClose: () => void }) {
         } finally {
             setLoading(false);
         }
-    }, [viewingDiffReq]);
+    }, []);
 
     useEffect(() => {
         load();
-        const interval = setInterval(load, 3000);
-        return () => clearInterval(interval);
+        const interval = setInterval(() => {
+            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                load();
+            }
+        }, 5000);
+        const onVis = () => {
+            if (document.visibilityState === 'visible') load();
+        };
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', onVis);
+        };
     }, [load]);
 
     const handleSubmit = async () => {

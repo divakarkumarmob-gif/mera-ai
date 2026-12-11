@@ -45,6 +45,7 @@ const REALIZATIONS_DOC = "memory/generative_realizations";
 class FrontierCognitionService {
   private affinityCache: Map<string, AffinityProfile> = new Map();
   private streamCache: StreamEvent[] = [];
+  private dreamLogsCache: DreamConsolidationLedger[] = [];
   private currentMood: FridayEmotionalMood = "caring_supportive";
   private activeRealizations: string[] = [
     "Boss DK values high speed, zero excuses, and crisp execution.",
@@ -64,10 +65,11 @@ class FrontierCognitionService {
 
     this.loadPromise = (async () => {
       try {
-        const [affinitySnap, streamSnap, realSnap] = await Promise.all([
+        const [affinitySnap, streamSnap, realSnap, dreamSnap] = await Promise.all([
           this.getDb().collection(AFFINITY_COLLECTION).get(),
           this.getDb().collection("memory").doc("stream_of_consciousness").collection("events").orderBy("timestamp", "desc").limit(40).get(),
           this.getDb().doc(REALIZATIONS_DOC).get(),
+          this.getDb().collection("memory").doc("dream_consolidation").collection("logs").orderBy("timestamp", "desc").limit(10).get().catch(() => null),
         ]);
 
         for (const doc of affinitySnap.docs) {
@@ -82,6 +84,10 @@ class FrontierCognitionService {
           if (data && Array.isArray(data.realizations) && data.realizations.length > 0) {
             this.activeRealizations = data.realizations;
           }
+        }
+
+        if (dreamSnap && !dreamSnap.empty) {
+          this.dreamLogsCache = dreamSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
         }
 
         this.isLoaded = true;
@@ -350,6 +356,7 @@ class FrontierCognitionService {
         timestamp: Date.now(),
       };
 
+      this.dreamLogsCache = [ledger, ...this.dreamLogsCache].slice(0, 10);
       await this.getDb().collection("memory").doc("dream_consolidation").collection("logs").doc(id).set(ledger);
       console.log(`[FrontierCognition] 🌙 Hippocampal Dream Consolidation complete for ${dateStr}!`);
       return ledger;
@@ -381,19 +388,8 @@ class FrontierCognitionService {
   }
 
   public async getRecentDreamLogs(): Promise<DreamConsolidationLedger[]> {
-    try {
-      const snap = await this.getDb()
-        .collection("memory")
-        .doc("dream_consolidation")
-        .collection("logs")
-        .orderBy("timestamp", "desc")
-        .limit(10)
-        .get();
-      if (!snap.empty) {
-        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-      }
-    } catch {}
-    return [];
+    await this.init();
+    return [...this.dreamLogsCache];
   }
 }
 

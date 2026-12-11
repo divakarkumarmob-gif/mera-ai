@@ -267,8 +267,19 @@ export const LearningCapsule: React.FC<LearningCapsuleProps> = ({
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 12000); // 12s live polling
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchData();
+      }
+    }, 30000); // 30s live polling (only when tab is visible)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') fetchData();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [fetchData]);
 
   // Run autonomous practice drill on-demand (from taught lessons)

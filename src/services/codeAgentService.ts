@@ -225,21 +225,68 @@ async function callModel(prompt: string, id?: string, service?: CodeAgentService
 
 class CodeAgentService {
   private inMemoryCache = new Map<string, CodeAgentRequest>();
+  private isCacheHydrated = false;
+  private hydratePromise: Promise<void> | null = null;
+  private lastHydrateAttemptAt = 0;
+
+  private patchCache(id: string, patch: Partial<CodeAgentRequest>): CodeAgentRequest | undefined {
+    const existing = this.inMemoryCache.get(id);
+    if (!existing) return undefined;
+    Object.assign(existing, patch);
+    return existing;
+  }
+
+  private async ensureHydrated(): Promise<void> {
+    if (this.isCacheHydrated) return;
+    if (this.hydratePromise) return this.hydratePromise;
+    // Avoid hammering Firestore on every poll if quota is temporarily exhausted
+    if (Date.now() - this.lastHydrateAttemptAt < 60_000) return;
+
+    this.lastHydrateAttemptAt = Date.now();
+    this.hydratePromise = (async () => {
+      try {
+        let docs;
+        try {
+          const snap = await requestsCol().orderBy("createdAt", "desc").limit(30).get();
+          docs = snap.docs;
+        } catch {
+          const snap = await requestsCol().limit(50).get();
+          docs = snap.docs;
+        }
+        for (const d of docs) {
+          const req = d.data() as CodeAgentRequest;
+          const existing = this.inMemoryCache.get(req.id);
+          if (!existing || (req.updatedAt || 0) >= (existing.updatedAt || 0)) {
+            this.inMemoryCache.set(req.id, req);
+          }
+        }
+        this.isCacheHydrated = true;
+      } catch (err: any) {
+        console.warn("[CodeAgent] Cache hydration failed (using in-memory cache):", err?.message || err);
+      } finally {
+        this.hydratePromise = null;
+      }
+    })();
+
+    return this.hydratePromise;
+  }
 
   /** Appends a structured log event to the request document */
   public async addLog(id: string, message: string, level: "info" | "warn" | "error" | "success" = "info", stage?: string) {
     try {
-      const docRef = requestsCol().doc(id);
-      const doc = await docRef.get();
-      if (!doc.exists) return;
-      const currentLogs: CodeAgentLog[] = (doc.data() as CodeAgentRequest).logs || [];
+      const req = this.inMemoryCache.get(id) || (await this.getRequest(id));
+      if (!req) return;
+      const currentLogs: CodeAgentLog[] = req.logs || [];
       const newLog: CodeAgentLog = {
         timestamp: Date.now(),
         level,
         message,
         stage: stage || "general",
       };
-      await docRef.set({ logs: [...currentLogs.slice(-40), newLog], updatedAt: Date.now() }, { merge: true });
+      const updatedLogs = [...currentLogs.slice(-40), newLog];
+      const updatedAt = Date.now();
+      this.patchCache(id, { logs: updatedLogs, updatedAt });
+      await requestsCol().doc(id).set({ logs: updatedLogs, updatedAt }, { merge: true });
     } catch (e) {
       console.warn("[CodeAgent] Failed to write log:", e);
     }
@@ -301,11 +348,13 @@ class CodeAgentService {
     if (!request) throw new Error("Request not found");
 
     await this.addLog(id, "🔄 Retry initiated by user. Restarting codebase analysis...", "info", "retry");
+    const retryUpdatedAt = Date.now();
+    this.patchCache(id, { status: "analyzing", error: undefined, updatedAt: retryUpdatedAt });
     await requestsCol().doc(id).set(
       {
         status: "analyzing",
         error: null,
-        updatedAt: Date.now(),
+        updatedAt: retryUpdatedAt,
       },
       { merge: true }
     ).catch(() => {});
@@ -431,27 +480,17 @@ Rules:
   }
 
   public async getRequests(): Promise<CodeAgentRequest[]> {
-    try {
-      const snap = await requestsCol().orderBy("createdAt", "desc").limit(30).get();
-      const list = snap.docs.map((d) => d.data() as CodeAgentRequest);
-      list.forEach((r) => this.inMemoryCache.set(r.id, r));
-      return list;
-    } catch (err: any) {
-      console.warn("[CodeAgent] getRequests index query failed, falling back to memory sort:", err?.message || err);
-      try {
-        const snap = await requestsCol().limit(50).get();
-        const list = snap.docs
-          .map((d) => d.data() as CodeAgentRequest)
-          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        list.forEach((r) => this.inMemoryCache.set(r.id, r));
-        return list;
-      } catch (fallbackErr) {
-        return Array.from(this.inMemoryCache.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      }
-    }
+    await this.ensureHydrated();
+    return Array.from(this.inMemoryCache.values())
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .slice(0, 50);
   }
 
   public async getRequest(id: string): Promise<CodeAgentRequest | null> {
+    await this.ensureHydrated();
+    const cached = this.inMemoryCache.get(id);
+    if (cached) return cached;
+
     try {
       const doc = await requestsCol().doc(id).get();
       if (doc.exists) {
@@ -462,39 +501,15 @@ Rules:
     } catch (err) {
       console.warn("[CodeAgent] getRequest Firestore error:", err);
     }
-    return this.inMemoryCache.get(id) || null;
+    return null;
   }
 
   public async getPendingRequest(): Promise<CodeAgentRequest | null> {
-    try {
-      const snap = await requestsCol().where("status", "==", "pending_approval").limit(10).get();
-      if (!snap.empty) {
-        const sorted = snap.docs
-          .map((d) => d.data() as CodeAgentRequest)
-          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        this.inMemoryCache.set(sorted[0].id, sorted[0]);
-        return sorted[0];
-      }
-      return null;
-    } catch {
-      try {
-        const snap = await requestsCol().limit(30).get();
-        const pending = snap.docs
-          .map((d) => d.data() as CodeAgentRequest)
-          .filter((r) => r.status === "pending_approval")
-          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        if (pending.length > 0) {
-          this.inMemoryCache.set(pending[0].id, pending[0]);
-          return pending[0];
-        }
-      } catch {
-        const cached = Array.from(this.inMemoryCache.values())
-          .filter((r) => r.status === "pending_approval")
-          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        if (cached.length > 0) return cached[0];
-      }
-      return null;
-    }
+    await this.ensureHydrated();
+    const pending = Array.from(this.inMemoryCache.values())
+      .filter((r) => r.status === "pending_approval")
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return pending.length > 0 ? pending[0] : null;
   }
 
   public async approve(id?: string): Promise<{ success: boolean; message: string }> {
@@ -672,7 +687,9 @@ Rules:
     const request = await this.getRequest(id);
     if (!request || !request.plan) return;
 
-    await requestsCol().doc(id).set({ status: "applying", updatedAt: Date.now() }, { merge: true });
+    const applyingData = { status: "applying" as RequestStatus, updatedAt: Date.now() };
+    this.patchCache(id, applyingData);
+    await requestsCol().doc(id).set(applyingData, { merge: true }).catch(() => {});
 
     const changes: GeneratedFileChange[] = [];
 
@@ -753,6 +770,15 @@ Return ONLY the complete updated source code.`;
 
     await this.addLog(id, `Pull Request created successfully: ${prUrl}`, "success", "completed");
 
+    const completedData = {
+      status: "completed" as RequestStatus,
+      generatedChanges: changes,
+      branchUrl,
+      prUrl,
+      prNumber: prNumber || undefined,
+      updatedAt: Date.now(),
+    };
+    this.patchCache(id, completedData);
     await requestsCol().doc(id).set(
       {
         status: "completed",
@@ -760,7 +786,7 @@ Return ONLY the complete updated source code.`;
         branchUrl,
         prUrl,
         prNumber: prNumber || null,
-        updatedAt: Date.now(),
+        updatedAt: completedData.updatedAt,
       },
       { merge: true }
     );
@@ -807,7 +833,9 @@ ${original ? `Current Code:\n${original}` : "New File"}`;
       });
     }
 
-    await requestsCol().doc(id).set({ generatedChanges: changes, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+    const diffUpdatedAt = Date.now();
+    this.patchCache(id, { generatedChanges: changes, updatedAt: diffUpdatedAt });
+    await requestsCol().doc(id).set({ generatedChanges: changes, updatedAt: diffUpdatedAt }, { merge: true }).catch(() => {});
     return changes;
   }
 
@@ -821,12 +849,14 @@ ${original ? `Current Code:\n${original}` : "New File"}`;
     const updatedInstruction = `${request.instruction} [Follow-up Refinement: ${additionalInstruction}]`;
     await this.addLog(id, `Refining plan with follow-up: "${additionalInstruction}"...`, "info", "planning");
 
+    const refineUpdatedAt = Date.now();
+    this.patchCache(id, { instruction: updatedInstruction, status: "analyzing", error: undefined, updatedAt: refineUpdatedAt });
     await requestsCol().doc(id).set(
       {
         instruction: updatedInstruction,
         status: "analyzing",
         error: null,
-        updatedAt: Date.now(),
+        updatedAt: refineUpdatedAt,
       },
       { merge: true }
     ).catch(() => {});
@@ -974,16 +1004,15 @@ Provide a concise, direct answer in friendly conversational Hindi/Hinglish:
       }
     }
 
-    await requestsCol().doc(id).set(
-      {
-        pushedToMain: true,
-        commitUrl,
-        commitSha,
-        status: "completed",
-        updatedAt: Date.now(),
-      },
-      { merge: true }
-    ).catch(() => {});
+    const pushedData = {
+      pushedToMain: true,
+      commitUrl,
+      commitSha,
+      status: "completed" as RequestStatus,
+      updatedAt: Date.now(),
+    };
+    this.patchCache(id, pushedData);
+    await requestsCol().doc(id).set(pushedData, { merge: true }).catch(() => {});
 
     const ownerPhone =
       process.env.OWNER_WHATSAPP_NUMBER ||
@@ -1005,6 +1034,7 @@ Provide a concise, direct answer in friendly conversational Hindi/Hinglish:
   public async deleteTask(id: string): Promise<boolean> {
     const cleanId = String(id || "").trim();
     if (!cleanId) throw new Error("Task ID is required for deletion");
+    this.inMemoryCache.delete(cleanId);
     await requestsCol().doc(cleanId).delete();
     return true;
   }
@@ -1023,6 +1053,7 @@ Provide a concise, direct answer in friendly conversational Hindi/Hinglish:
     for (const id of ids) {
       const cleanId = String(id || "").trim();
       if (cleanId) {
+        this.inMemoryCache.delete(cleanId);
         batch.delete(requestsCol().doc(cleanId));
         count++;
       }
@@ -1048,6 +1079,7 @@ Provide a concise, direct answer in friendly conversational Hindi/Hinglish:
     snapshot.forEach((doc: any) => {
       const data = doc.data();
       if (!onlyInactive || ["completed", "denied", "error", "failed"].includes(data?.status)) {
+        this.inMemoryCache.delete(doc.id);
         batch.delete(doc.ref);
         count++;
       }
