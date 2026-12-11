@@ -431,6 +431,7 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
   // ── 4. 24/7 AUTOMATED BACKGROUND CRON DAEMON (RENDER READY) ───────────────
   private cronIntervalTimer: any = null;
   private lastBriefingDateStr: string = "";
+  private lastNightlyCleanupDateStr: string = "";
   private lastUnansweredAlertTs: number = Date.now();
 
   public startBackgroundExecutiveCronDaemon(): void {
@@ -469,6 +470,17 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
 
       // Broadcast to WhatsApp and Telegram
       await this.broadcastToBoss(briefingText);
+    }
+
+    // 1b. Nightly Memory Consolidation & Duplicate Auto-Cleanup: 03:05 AM to 03:20 AM IST
+    if (hour === 3 && minute >= 5 && minute <= 20 && this.lastNightlyCleanupDateStr !== istDateStr) {
+      this.lastNightlyCleanupDateStr = istDateStr;
+      try {
+        const { unifiedMemoryService } = await import("./unifiedMemoryService");
+        await unifiedMemoryService.runNightlyConsolidation();
+      } catch (err: any) {
+        console.warn("[ProactiveExecutive] Nightly memory cleanup warning:", err?.message || err);
+      }
     }
 
     // 2. Hourly Unanswered Messages Sentinel (Between 9 AM and 10 PM IST)

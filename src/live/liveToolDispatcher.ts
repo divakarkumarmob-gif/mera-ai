@@ -574,8 +574,8 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                   clientWs.send(JSON.stringify({ type: "boss_directives_list", directives }));
                 } else if (call.name === "set_reminder") {
                   const { title, timeString, durationMinutes } = call.args || {};
-                  const reminder = await toolsEngine.addReminder(title, timeString, durationMinutes);
-                  result = { success: true, message: `Reminder set: "${title}" for ${timeString || `${durationMinutes}m`}` };
+                  const reminder = await toolsEngine.addReminder(title, timeString, durationMinutes, "live_voice");
+                  result = { success: true, message: `Reminder set: "${reminder.title}" for ${reminder.timeString} (notified on WhatsApp & Telegram)` };
                   clientWs.send(JSON.stringify({ type: "reminder_created", reminder }));
                 } else if (call.name === "save_quick_note") {
                   const { title, content } = call.args || {};
@@ -1699,7 +1699,8 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       String(title || "Meeting"),
                       String(timeString || "Soon"),
                       durationMinutes ? Number(durationMinutes) : 30,
-                      locationOrLink ? String(locationOrLink) : undefined
+                      locationOrLink ? String(locationOrLink) : undefined,
+                      "live_voice"
                     );
                   } catch (e: any) {
                     result = { success: false, message: `Meeting schedule fail hui: ${e?.message || e}` };
@@ -3296,6 +3297,65 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                     result = listResult;
                   } catch (e: any) {
                     result = { success: false, message: `Device list failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "get_latest_cross_channel_activity") {
+                  try {
+                    const { unifiedMemoryService } = await import("../services/unifiedMemoryService");
+                    const { calendarEventService } = await import("../services/calendarEventService");
+                    const channelFilter = String(call.args?.channelFilter || "all").toLowerCase();
+                    const limit = Math.min(Math.max(Number(call.args?.limit) || 10, 1), 25);
+
+                    const [timelineAll, meetingsRes, remindersAll, latestFacts] = await Promise.all([
+                      Promise.resolve(unifiedMemoryService.getCrossChannelTimeline(25)),
+                      calendarEventService.getUpcomingMeetings().catch(() => ({ events: [] as any[] })),
+                      toolsEngine.getReminders().catch(() => [] as any[]),
+                      unifiedMemoryService.listAllFacts().catch(() => []),
+                    ]);
+
+                    const filteredTimeline = (
+                      channelFilter === "all"
+                        ? timelineAll
+                        : timelineAll.filter((t) => t.channel === channelFilter)
+                    ).slice(-limit);
+                    const upcomingMeetings = (meetingsRes as any)?.events || [];
+                    const activeAlarms = (remindersAll as any[]).filter((r) => !r.isCompleted);
+
+                    result = {
+                      success: true,
+                      recentActivity: filteredTimeline.map((t) => ({
+                        channel: t.channel,
+                        speaker: t.speaker,
+                        time: t.timeStr,
+                        text: t.text,
+                      })),
+                      upcomingMeetings: upcomingMeetings.map((m: any) => ({
+                        title: m.title,
+                        time: m.timeString,
+                        durationMinutes: m.durationMinutes,
+                      })),
+                      activeAlarms: activeAlarms.map((r: any) => ({
+                        title: r.title,
+                        time: r.timeString,
+                      })),
+                      latestFacts: latestFacts.slice(0, 6).map((f: any) => f.fact),
+                      summary:
+                        `Cross-channel live snapshot (${channelFilter}): ` +
+                        `${filteredTimeline.length} recent turns, ${upcomingMeetings.length} upcoming meetings, ${activeAlarms.length} active alarms/reminders.`,
+                    };
+                  } catch (e: any) {
+                    result = { success: false, message: `Cross-channel activity fetch failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "get_entity_dossier") {
+                  try {
+                    const { entityDossierService } = await import("../services/entityDossierService");
+                    const dossier = await entityDossierService.getEntityDossier(String(call.args?.entityName || ""));
+                    result = {
+                      success: dossier.found,
+                      dossier,
+                      message: dossier.formattedCard,
+                    };
+                  } catch (e: any) {
+                    result = { success: false, message: `Entity dossier fetch failed: ${e?.message || e}` };
                   }
                 }
 

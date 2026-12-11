@@ -63,9 +63,191 @@ class MemoryEngine {
   private activeSessions: Map<string, ConversationSession> = new Map();
   private initPromise: Promise<void>;
   private cachedLeanPrompt: { text: string; expiresAt: number } | null = null;
+  private vaultCache: PersonalVaultEntry[] = [];
+  private pinnedCache: Array<{ id: string; fact: string; date: string; timestamp: number }> = [];
+  private sessionSummariesCache: Array<{ id: string; dateStr: string; summary: string; startTime: number }> = [];
+  private profileCache: { profileFacts: string[]; knownMistakes: string[] } = { profileFacts: [], knownMistakes: [] };
+  private isMemoryCacheHydrated = false;
+  private memoryHydratePromise: Promise<void> | null = null;
+  private lastMemoryHydrateAttemptAt = 0;
 
   constructor() {
     this.initPromise = this.ensureDefaultVaultEntry();
+  }
+
+  public async ensureMemoryCachesHydrated(): Promise<void> {
+    if (this.isMemoryCacheHydrated) return;
+    if (this.memoryHydratePromise) return this.memoryHydratePromise;
+    if (Date.now() - this.lastMemoryHydrateAttemptAt < 60_000) return;
+
+    this.lastMemoryHydrateAttemptAt = Date.now();
+    this.memoryHydratePromise = (async () => {
+      await this.initPromise;
+      try {
+        const [vaultSnap, pinnedSnap, profileSnap, sessionsSnap] = await Promise.all([
+          vaultCol().limit(300).get(),
+          pinnedCol().orderBy("timestamp", "desc").limit(200).get(),
+          profileDoc().get(),
+          sessionsCol().orderBy("startTime", "desc").limit(30).get().catch(() => ({ docs: [], empty: true } as any)),
+        ]);
+
+        const seenVault = new Set(this.vaultCache.map((v) => v.exactFact.toLowerCase().trim()));
+        for (const d of vaultSnap.docs) {
+          const v = d.data() as PersonalVaultEntry;
+          const fact = decryptData(v.exactFact || "").trim();
+          if (fact && !seenVault.has(fact.toLowerCase())) {
+            seenVault.add(fact.toLowerCase());
+            this.vaultCache.push({ ...v, id: v.id || d.id, exactFact: fact });
+          }
+        }
+
+        const seenPinned = new Set(this.pinnedCache.map((p) => p.fact.toLowerCase().trim()));
+        for (const d of pinnedSnap.docs) {
+          const p = d.data() as any;
+          const fact = decryptData(p.fact || "").trim();
+          if (fact && !seenPinned.has(fact.toLowerCase())) {
+            seenPinned.add(fact.toLowerCase());
+            this.pinnedCache.push({
+              id: p.id || d.id,
+              fact,
+              date: p.date || "Prior",
+              timestamp: Number(p.timestamp) || 0,
+            });
+          }
+        }
+
+        if (profileSnap.exists) {
+          const data = profileSnap.data() || {};
+          this.profileCache = {
+            profileFacts: Array.isArray(data.profileFacts) ? data.profileFacts : [],
+            knownMistakes: Array.isArray(data.knownMistakes) ? data.knownMistakes : [],
+          };
+        }
+
+        if (sessionsSnap && !sessionsSnap.empty) {
+          const seenSessions = new Set(this.sessionSummariesCache.map((s) => s.id));
+          for (const d of sessionsSnap.docs) {
+            const s = d.data() as ConversationSession;
+            const summary = s.summary ? decryptData(s.summary).trim() : "";
+            if (summary && !seenSessions.has(d.id)) {
+              seenSessions.add(d.id);
+              this.sessionSummariesCache.push({
+                id: d.id,
+                dateStr: s.dateStr || "Prior",
+                summary,
+                startTime: Number(s.startTime) || 0,
+              });
+            }
+          }
+        }
+
+        this.isMemoryCacheHydrated = true;
+      } catch (e: any) {
+        console.warn("[MemoryEngine] Cache hydration warning (using in-memory cache):", e?.message || e);
+      } finally {
+        this.memoryHydratePromise = null;
+      }
+    })();
+
+    return this.memoryHydratePromise;
+  }
+
+  public async getCachedVaultAndPinned(): Promise<{
+    vault: PersonalVaultEntry[];
+    pinned: Array<{ id: string; fact: string; date: string; timestamp: number }>;
+    profile: { profileFacts: string[]; knownMistakes: string[] };
+  }> {
+    await this.ensureMemoryCachesHydrated();
+    return {
+      vault: [...this.vaultCache],
+      pinned: [...this.pinnedCache],
+      profile: {
+        profileFacts: [...this.profileCache.profileFacts],
+        knownMistakes: [...this.profileCache.knownMistakes],
+      },
+    };
+  }
+
+  public async getCachedSessionSummaries(): Promise<Array<{ id: string; dateStr: string; summary: string; startTime: number }>> {
+    await this.ensureMemoryCachesHydrated();
+    return [...this.sessionSummariesCache];
+  }
+
+  public async removeMatchingFacts(keyword: string): Promise<number> {
+    const cleanKey = (keyword || "").trim().toLowerCase();
+    if (!cleanKey || cleanKey.length < 3) return 0;
+    await this.ensureMemoryCachesHydrated();
+
+    const matchedVault = this.vaultCache.filter((v) => v.id !== DEFAULT_VAULT_ENTRY.id && v.exactFact.toLowerCase().includes(cleanKey));
+    const matchedPinned = this.pinnedCache.filter((p) => p.fact.toLowerCase().includes(cleanKey));
+    const total = matchedVault.length + matchedPinned.length;
+    if (total === 0) return 0;
+
+    this.vaultCache = this.vaultCache.filter((v) => !matchedVault.some((m) => m.id === v.id));
+    this.pinnedCache = this.pinnedCache.filter((p) => !matchedPinned.some((m) => m.id === p.id));
+    this.cachedLeanPrompt = null;
+
+    try {
+      const batch = db.batch();
+      matchedVault.forEach((m) => batch.delete(vaultCol().doc(m.id)));
+      matchedPinned.forEach((m) => batch.delete(pinnedCol().doc(m.id)));
+      await batch.commit();
+    } catch {}
+
+    return total;
+  }
+
+  /**
+   * Removes exact/normalized duplicate entries from Personal Vault & Pinned Memories caches.
+   */
+  public async deduplicateCachedFacts(): Promise<number> {
+    await this.ensureMemoryCachesHydrated();
+
+    const norm = (s: string) =>
+      s.toLowerCase().replace(/[^\w\s\u0900-\u097F]/g, " ").replace(/\s+/g, " ").trim();
+    const seenVault = new Set<string>();
+    const keptVault: PersonalVaultEntry[] = [];
+    const removedVaultIds: string[] = [];
+
+    for (const v of this.vaultCache) {
+      const k = norm(v.exactFact);
+      if (v.id !== DEFAULT_VAULT_ENTRY.id && (!k || seenVault.has(k))) {
+        removedVaultIds.push(v.id);
+      } else {
+        if (k) seenVault.add(k);
+        keptVault.push(v);
+      }
+    }
+
+    const seenPinned = new Set<string>();
+    const keptPinned: Array<{ id: string; fact: string; date: string; timestamp: number }> = [];
+    const removedPinnedIds: string[] = [];
+
+    for (const p of this.pinnedCache) {
+      const k = norm(p.fact);
+      if (!k || seenPinned.has(k)) {
+        removedPinnedIds.push(p.id);
+      } else {
+        seenPinned.add(k);
+        keptPinned.push(p);
+      }
+    }
+
+    const removedTotal = removedVaultIds.length + removedPinnedIds.length;
+    if (removedTotal === 0) return 0;
+
+    this.vaultCache = keptVault;
+    this.pinnedCache = keptPinned;
+    this.cachedLeanPrompt = null;
+
+    try {
+      const batch = db.batch();
+      removedVaultIds.forEach((id) => batch.delete(vaultCol().doc(id)));
+      removedPinnedIds.forEach((id) => batch.delete(pinnedCol().doc(id)));
+      await batch.commit();
+    } catch {}
+
+    return removedTotal;
   }
 
   private async ensureDefaultVaultEntry() {
@@ -120,12 +302,21 @@ class MemoryEngine {
   }
 
   public async addPinnedMemory(fact: string): Promise<{ success: boolean; id: string; fact: string }> {
+    const cleanFact = fact.trim();
+    if (!cleanFact) return { success: false, id: "", fact: "" };
+    const existing = this.pinnedCache.find((p) => p.fact.toLowerCase() === cleanFact.toLowerCase());
+    if (existing) return { success: true, id: existing.id, fact: existing.fact };
+
     const id = "pin_" + Math.random().toString(36).substring(2, 9);
     const now = Date.now();
+    const date = new Date(now).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" });
+    this.pinnedCache.unshift({ id, fact: cleanFact, date, timestamp: now });
+    this.cachedLeanPrompt = null;
+
     const entry = {
       id,
-      fact: encryptData(fact.trim()),
-      date: new Date(now).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }),
+      fact: encryptData(cleanFact),
+      date,
       timestamp: now,
     };
     try {
@@ -133,19 +324,27 @@ class MemoryEngine {
     } catch (e) {
       console.warn("[MemoryEngine] Failed to save pinned memory:", e);
     }
-    this.cachedLeanPrompt = null;
-    return { success: true, id, fact: fact.trim() };
+    return { success: true, id, fact: cleanFact };
   }
 
   public async addVaultFact(category: string, fact: string): Promise<{ success: boolean; id: string; fact: string }> {
+    const cleanFact = fact.trim();
+    if (!cleanFact) return { success: false, id: "", fact: "" };
+    const existing = this.vaultCache.find((v) => v.exactFact.toLowerCase() === cleanFact.toLowerCase());
+    if (existing) return { success: true, id: existing.id, fact: existing.exactFact };
+
     this.cachedLeanPrompt = null;
     const id = "vlt_" + Math.random().toString(36).substring(2, 9);
     const now = Date.now();
+    const date = new Date(now).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" });
+    const cat = category.trim() || "general";
+    this.vaultCache.unshift({ id, category: cat, exactFact: cleanFact, date, timestamp: now });
+
     const entry: PersonalVaultEntry = {
       id,
-      category: category.trim() || "general",
-      exactFact: encryptData(fact.trim()),
-      date: new Date(now).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }),
+      category: cat,
+      exactFact: encryptData(cleanFact),
+      date,
       timestamp: now,
     };
     try {
@@ -153,7 +352,7 @@ class MemoryEngine {
     } catch (e) {
       console.warn("[MemoryEngine] Failed to save vault fact:", e);
     }
-    return { success: true, id, fact: fact.trim() };
+    return { success: true, id, fact: cleanFact };
   }
 
   public recordMessage(sessionId: string, sender: "user" | "ai", text: string, persistToScratch = true) {
@@ -399,16 +598,7 @@ ${transcript}`;
       for (const item of parsed.exactPersonalFacts) {
         const cleanFact = (item?.exactFact || "").trim();
         if (cleanFact && !existingFacts.has(cleanFact.toLowerCase())) {
-          const id = Math.random().toString(36).substring(2, 9);
-          await vaultCol()
-            .doc(id)
-            .set({
-              id,
-              category: item.category || "general_personal_info",
-              exactFact: encryptData(cleanFact),
-              date: dateStr,
-              timestamp,
-            });
+          await this.addPersonalVaultFact(item.category || "general_personal_info", cleanFact);
           existingFacts.add(cleanFact.toLowerCase());
         }
       }
@@ -424,13 +614,7 @@ ${transcript}`;
       for (const fact of parsed.pinnedMemories) {
         const cleanFact = (fact || "").trim();
         if (cleanFact && !existingPinnedFacts.has(cleanFact.toLowerCase())) {
-          const id = Math.random().toString(36).substring(2, 9);
-          await pinnedCol().doc(id).set({
-            id,
-            fact: encryptData(cleanFact),
-            date: dateStr,
-            timestamp,
-          });
+          await this.addPinnedMemory(cleanFact);
           existingPinnedFacts.add(cleanFact.toLowerCase());
         }
       }
@@ -440,9 +624,15 @@ ${transcript}`;
     const profileUpdates: Record<string, any> = {};
     if (Array.isArray(parsed.profileFacts) && parsed.profileFacts.length > 0) {
       profileUpdates.profileFacts = FieldValue.arrayUnion(...parsed.profileFacts);
+      for (const pf of parsed.profileFacts) {
+        if (pf && !this.profileCache.profileFacts.includes(pf)) this.profileCache.profileFacts.push(pf);
+      }
     }
     if (Array.isArray(parsed.mistakes) && parsed.mistakes.length > 0) {
       profileUpdates.knownMistakes = FieldValue.arrayUnion(...parsed.mistakes);
+      for (const m of parsed.mistakes) {
+        if (m && !this.profileCache.knownMistakes.includes(m)) this.profileCache.knownMistakes.push(m);
+      }
     }
     if (Object.keys(profileUpdates).length > 0) {
       await profileDoc().set(profileUpdates, { merge: true });
@@ -460,6 +650,15 @@ ${transcript}`;
       if (!parsedFull) return;
 
       session.summary = parsedFull.summary || "";
+      if (session.summary) {
+        this.sessionSummariesCache.unshift({
+          id: session.id,
+          dateStr: session.dateStr,
+          summary: session.summary,
+          startTime: session.startTime,
+        });
+        this.cachedLeanPrompt = null;
+      }
       const summaryEncrypted = session.summary ? encryptData(session.summary) : "";
 
       await sessionsCol().doc(session.id).set(
@@ -521,19 +720,7 @@ ${transcript}`;
 
   public async addPersonalVaultFact(category: string, exactFact: string) {
     if (!exactFact || !exactFact.trim()) return;
-    const now = Date.now();
-    const id = Math.random().toString(36).substring(2, 9);
-    try {
-      await vaultCol().doc(id).set({
-        id,
-        category: category || "personal_secrets_and_facts",
-        exactFact: encryptData(exactFact.trim()),
-        date: new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
-        timestamp: now,
-      });
-    } catch (e) {
-      console.error("[MemoryEngine] Failed to add personal vault fact:", e);
-    }
+    await this.addVaultFact(category || "personal_secrets_and_facts", exactFact);
   }
 
 
@@ -584,6 +771,11 @@ ${transcript}`;
   }
 
   public async clearAll() {
+    this.vaultCache = [];
+    this.pinnedCache = [];
+    this.sessionSummariesCache = [];
+    this.profileCache = { profileFacts: [], knownMistakes: [] };
+    this.cachedLeanPrompt = null;
     try {
       await Promise.all([
         this.deleteAllInCollection(vaultCol()),
@@ -623,24 +815,15 @@ ${transcript}`;
     const sections: string[] = [];
 
     try {
-      const [vaultSnap, pinnedSnap, profileSnap, recentSessionsSnap, recentTurns, recentSummaries] = await Promise.all([
-        vaultCol().limit(100).get(),
-        pinnedCol().orderBy("timestamp", "desc").limit(50).get(),
-        profileDoc().get(),
-        sessionsCol().orderBy("startTime", "desc").limit(5).get().catch(() => ({ docs: [], empty: true } as any)),
+      await this.ensureMemoryCachesHydrated();
+      const [recentTurns, recentSummaries] = await Promise.all([
         liveScratchService.getRecentScratchTurns(48).catch(() => []),
         liveScratchService.getRecentSummaries(7).catch(() => []),
       ]);
 
-      const personalVault = vaultSnap.docs.map((d) => {
-        const v = d.data() as PersonalVaultEntry;
-        return { ...v, exactFact: decryptData(v.exactFact) };
-      });
-      const pinnedMemories = pinnedSnap.docs.map((d) => {
-        const p = d.data() as { fact: string; date: string };
-        return { ...p, fact: decryptData(p.fact) };
-      });
-      const profileData = profileSnap.exists ? profileSnap.data()! : { profileFacts: [], knownMistakes: [] };
+      const personalVault = this.vaultCache;
+      const pinnedMemories = this.pinnedCache;
+      const profileData = this.profileCache;
 
       // 1. Core Personal Vault (Essential identity truths)
       if (personalVault.length > 0) {
@@ -684,22 +867,18 @@ ${transcript}`;
         }
       }
 
-      // 4b. Past Sessions Summaries (from sessions collection)
-      if (!recentSessionsSnap.empty) {
-        for (const d of recentSessionsSnap.docs) {
-          const s = d.data() as ConversationSession;
-          const decryptedSummary = s.summary ? decryptData(s.summary) : "";
-          if (decryptedSummary && decryptedSummary.trim()) {
-            const line = `• [Session on ${s.dateStr}]: ${decryptedSummary.trim()}`;
-            if (!pastDigests.includes(line)) {
-              pastDigests.push(line);
-            }
+      // 4b. Past Sessions Summaries (from cached sessions)
+      for (const s of this.sessionSummariesCache.slice(0, 8)) {
+        if (s.summary && s.summary.trim()) {
+          const line = `• [Session on ${s.dateStr}]: ${s.summary.trim()}`;
+          if (!pastDigests.includes(line)) {
+            pastDigests.push(line);
           }
         }
       }
 
       if (pastDigests.length > 0) {
-        sections.push(`### 📚 MULTI-DAY PAST CONVERSATIONS DIGEST (PAST 1 TO 7 DAYS):\n${pastDigests.slice(0, 5).join("\n")}`);
+        sections.push(`### 📚 MULTI-DAY PAST CONVERSATIONS DIGEST:\n${pastDigests.slice(0, 6).join("\n")}`);
       }
 
       // 5. IMMEDIATE RECENT CONVERSATIONS (LAST 24-48H REALTIME CONTINUITY)
@@ -708,18 +887,6 @@ ${transcript}`;
           return `[${t.spokenTimeIST}] ${t.sender === "user" ? "Boss DK" : "Friday"}: "${t.text}"`;
         }).join("\n");
         sections.push(`### 🗣️ IMMEDIATE PRIOR CONVERSATIONS (REALTIME CONTINUITY):\n${recentDialogue}`);
-      } else if (!recentSessionsSnap.empty) {
-        const recentSessionDocs = recentSessionsSnap.docs.slice(0, 2).map((d: any) => {
-          const s = d.data() as ConversationSession;
-          const messages = (s.messages || []).slice(-8).map((m) => {
-            const timeFormatted = m.timeStr || new Date(m.timestamp).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", timeStyle: "short" });
-            return `[${timeFormatted}] ${m.sender === "user" ? "Boss DK" : "Friday"}: "${decryptData(m.text)}"`;
-          }).join("\n");
-          return `Recent Session (${s.dateStr}):\n${messages}`;
-        }).join("\n\n");
-        if (recentSessionDocs.trim()) {
-          sections.push(`### 🗣️ RECENT PREVIOUS SESSIONS:\n${recentSessionDocs}`);
-        }
       }
     } catch (e) {
       console.error("[MemoryEngine] Failed to compile lean memory prompt:", e);

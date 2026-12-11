@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { buildGeminiChatHistory } from "../src/utils/geminiHistoryHelper";
+import {
+  buildGeminiChatHistory,
+  executeParallelGeminiFunctionCalls,
+  summarizeParallelToolResults,
+} from "../src/utils/geminiHistoryHelper";
 
 describe("buildGeminiChatHistory (WhatsApp & Telegram Multi-Turn Context)", () => {
   it("strips duplicate trailing current user turn and preserves alternating user/model history", () => {
@@ -61,5 +65,42 @@ describe("buildGeminiChatHistory (WhatsApp & Telegram Multi-Turn Context)", () =
     expect(olderContextSummary).toContain("User 1");
     expect(olderContextSummary).toContain("Model 7");
     expect(olderContextSummary).not.toContain("User 8");
+  });
+
+  it("executes multiple tool calls concurrently, isolates errors, and normalizes primitive responses", async () => {
+    const startOrder: string[] = [];
+    const executed = await executeParallelGeminiFunctionCalls(
+      [
+        { name: "get_weather", args: { city: "Patna" } },
+        { name: "set_reminder", args: { title: "Tea", timeString: "6 PM" } },
+        { name: "failing_tool", args: {} },
+        { name: "primitive_tool", args: {} },
+      ],
+      async (call) => {
+        startOrder.push(call.name);
+        if (call.name === "failing_tool") {
+          throw new Error("Simulated timeout");
+        }
+        if (call.name === "primitive_tool") {
+          return "OK_STRING";
+        }
+        await new Promise((r) => setTimeout(r, call.name === "get_weather" ? 25 : 5));
+        return { success: true, message: `${call.name} completed` };
+      }
+    );
+
+    expect(startOrder).toEqual(["get_weather", "set_reminder", "failing_tool", "primitive_tool"]);
+    expect(executed.parts.length).toBe(4);
+    expect(executed.parts[0].functionResponse.name).toBe("get_weather");
+    expect(executed.parts[1].functionResponse.name).toBe("set_reminder");
+    expect(executed.parts[2].functionResponse.response).toEqual({
+      success: false,
+      error: "Simulated timeout",
+    });
+    expect(executed.parts[3].functionResponse.response).toEqual({ result: "OK_STRING" });
+
+    const summary = summarizeParallelToolResults(executed.results);
+    expect(summary).toContain("get_weather completed");
+    expect(summary).toContain("set_reminder completed");
   });
 });

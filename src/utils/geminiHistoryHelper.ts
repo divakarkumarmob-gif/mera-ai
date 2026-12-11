@@ -99,3 +99,64 @@ export function buildGeminiChatHistory(
 
   return { history: bounded, trailingUserText, olderContextSummary };
 }
+
+export interface GeminiFunctionCallItem {
+  id?: string;
+  name?: string;
+  args?: Record<string, any>;
+}
+
+/**
+ * Executes all Gemini functionCalls in a turn concurrently, returning formatted
+ * `functionResponse` parts in matching order with isolated per-call error handling.
+ */
+export async function executeParallelGeminiFunctionCalls<T extends GeminiFunctionCallItem>(
+  functionCalls: T[],
+  runner: (call: T & { name: string }) => Promise<any>
+): Promise<{
+  parts: Array<{ functionResponse: { name: string; response: Record<string, any> } }>;
+  results: Array<{ id?: string; name: string; response: Record<string, any> }>;
+}> {
+  const results = await Promise.all(
+    functionCalls.map(async (call) => {
+      const safeName = call.name || "unknown_tool";
+      try {
+        const raw = await runner({ ...call, name: safeName });
+        const normalized =
+          raw !== undefined && raw !== null && typeof raw === "object"
+            ? raw
+            : { result: raw };
+        return {
+          id: call.id,
+          name: safeName,
+          response: normalized as Record<string, any>,
+        };
+      } catch (err: any) {
+        return {
+          id: call.id,
+          name: safeName,
+          response: { success: false, error: err?.message || String(err) },
+        };
+      }
+    })
+  );
+
+  return {
+    parts: results.map((r) => ({
+      functionResponse: {
+        name: r.name,
+        response: r.response,
+      },
+    })),
+    results,
+  };
+}
+
+export function summarizeParallelToolResults(
+  results: Array<{ name: string; response: Record<string, any> }>
+): string {
+  return results
+    .map((r) => r.response?.bossReply || r.response?.message || r.response?.formattedCard || r.response?.summary || "")
+    .filter((s) => typeof s === "string" && s.trim().length > 0)
+    .join("\n\n");
+}

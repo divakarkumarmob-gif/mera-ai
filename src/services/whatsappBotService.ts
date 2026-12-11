@@ -3593,8 +3593,8 @@ class WhatsAppBotService {
 
         case "set_reminder": {
           const { toolsEngine } = await import("./toolsEngine");
-          await toolsEngine.addReminder(parameters.title, parameters.timeString);
-          const replyText = `⏰ Reminder set: "${parameters.title}" for ${parameters.timeString}`;
+          const rem = await toolsEngine.addReminder(parameters.title, parameters.timeString, 0, "whatsapp");
+          const replyText = `⏰ Reminder set: "${rem.title}" for ${rem.timeString}`;
           await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
           return { handled: true, replyText };
         }
@@ -3684,9 +3684,15 @@ class WhatsAppBotService {
         }
 
         case "search_web": {
+          const { webCrawlerService } = await import("./webCrawlerService");
+          const fastRes = await webCrawlerService.searchWebSafe(parameters.query);
+          if (fastRes.success) {
+            await this.sendHumanLikeMessage(replyJid, fastRes.message, rawText, messageKey);
+            return { handled: true, replyText: fastRes.message };
+          }
           const { humanBrowserService } = await import("./humanBrowserService");
           const browseRes = await humanBrowserService.searchGoogleAndInspect(parameters.query);
-          const replyText = browseRes.success ? (browseRes.summary || "Search complete.") : `❌ ${browseRes.error || "Web search me error aaya."}`;
+          const replyText = browseRes.success ? (browseRes.summary || "Search complete.") : `❌ ${browseRes.error || fastRes.message}`;
           await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
           return { handled: true, replyText };
         }
