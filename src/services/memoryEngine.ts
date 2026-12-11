@@ -156,7 +156,7 @@ class MemoryEngine {
     return { success: true, id, fact: fact.trim() };
   }
 
-  public recordMessage(sessionId: string, sender: "user" | "ai", text: string) {
+  public recordMessage(sessionId: string, sender: "user" | "ai", text: string, persistToScratch = true) {
     if (!text || !text.trim()) return;
     let session = this.activeSessions.get(sessionId);
     if (!session) {
@@ -175,9 +175,13 @@ class MemoryEngine {
       timestamp: now,
       timeStr,
     });
+    // Invalidate lean prompt cache so subsequent live reconnects see this turn immediately
+    this.cachedLeanPrompt = null;
 
     // Real-time live crash-proof Firestore stream
-    liveScratchService.recordLiveTurn(sessionId, sender, text.trim());
+    if (persistToScratch) {
+      liveScratchService.recordLiveTurn(sessionId, sender, text.trim());
+    }
   }
 
   public async finalizeSession(sessionId: string, ai?: GoogleGenAI) {

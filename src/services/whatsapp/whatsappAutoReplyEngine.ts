@@ -6,6 +6,7 @@ import { dailyUpdateService } from "../dailyUpdateService";
 import { whatsappHistoryEngine } from "./whatsappHistoryEngine";
 import { QuotedMessageContext } from "./whatsappTypes";
 import { whatsappDailyQuotaEngine } from "./whatsappDailyQuotaEngine";
+import { buildGeminiChatHistory } from "../../utils/geminiHistoryHelper";
 
 const replyLimitsCol = () => db.collection("whatsapp_reply_limits");
 const replyCountsCol = () => db.collection("whatsapp_reply_counts");
@@ -484,10 +485,10 @@ ${
    - "Namaste! DK Boss abhi available nahi hain. Aap apna naam aur kaam bata dijiye, main unko note kara dungi 👍"`
 }
 
-🎯 TOPIC HYPER-FOCUS & ZERO TOPIC BLEEDING (CRITICAL):
-- Strictly answer ONLY what the sender is currently asking in this message!
-- NEVER drag, append, or repeat details from previous already-resolved queries (e.g. past phone numbers, old tasks).
-- Do not repeat or re-quote past context unless specifically asked.
+🎯 CONVERSATIONAL CONTINUITY & TOPIC FOCUS:
+- Answer what the sender is asking directly without dragging unrelated already-resolved tasks.
+- When the sender follows up on an earlier message (using pronouns like "uska", "wahi", "uske baad", or continuing the same topic), ALWAYS use the recent conversation history so the reply feels continuous!
+- Do not unnecessarily re-quote past context unless helpful for a follow-up.
 
 📋 MULTI-QUESTION MANDATE:
 - If the sender has asked multiple questions or sent multiple lines/statements together:
@@ -514,10 +515,28 @@ TONE & STYLE (STRICT WHATSAPP FORMATTING):
         new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms)),
       ]);
 
+    const { history: contactChatHistory, trailingUserText } = buildGeminiChatHistory(
+      recentContactMsgs.map((m) => ({
+        isBot: m.senderPhone === "bot" || /^(?:friday|bot)/i.test(m.senderName || ""),
+        text: m.text,
+        timestamp: m.timestamp,
+      })),
+      messageText,
+      12
+    );
+    const turnInput = trailingUserText
+      ? `[Previous message]: ${trailingUserText}\n[Current message]: ${messageText}`
+      : messageText;
+
     for (const model of WhatsAppAutoReplyEngine.AUTO_REPLY_MODEL_CHAIN) {
       try {
+        const chat = ai.chats.create({
+          model,
+          history: contactChatHistory,
+          config: { systemInstruction: prompt },
+        });
         const response: any = await withTimeout(
-          ai.models.generateContent({ model, contents: prompt }),
+          chat.sendMessage({ message: turnInput }),
           8000
         );
         const reply = response?.text?.trim();
@@ -961,10 +980,31 @@ RULES FOR GROUP REPLIES:
         new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms)),
       ]);
 
+    const { history: groupChatHistory, trailingUserText } = buildGeminiChatHistory(
+      recentGroupMsgs.map((m) => {
+        const isBot = m.senderPhone === "bot" || /^(?:friday|bot)/i.test(m.senderName || "");
+        return {
+          isBot,
+          text: isBot ? m.text : `${m.senderName || "Member"}: ${m.text}`,
+          timestamp: m.timestamp,
+        };
+      }),
+      `${senderName}: ${text}`,
+      14
+    );
+    const turnInput = trailingUserText
+      ? `[Previous group message]: ${trailingUserText}\n[Current message from ${senderName}]: ${text}`
+      : `${senderName}: ${text}`;
+
     for (const model of WhatsAppAutoReplyEngine.AUTO_REPLY_MODEL_CHAIN) {
       try {
+        const chat = ai.chats.create({
+          model,
+          history: groupChatHistory,
+          config: { systemInstruction: prompt },
+        });
         const response: any = await withTimeout(
-          ai.models.generateContent({ model, contents: prompt }),
+          chat.sendMessage({ message: turnInput }),
           8000
         );
         const reply = response?.text?.trim();

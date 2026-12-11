@@ -33,6 +33,7 @@ import { telegramSecurityBotService } from "./src/services/telegramSecurityBotSe
 import { serverFirewallService } from "./src/services/serverFirewallService";
 import { scheduledAutomationService } from "./src/services/scheduledAutomationService";
 import { fridayStudyService } from "./src/services/fridayStudyService";
+import { buildGeminiChatHistory } from "./src/utils/geminiHistoryHelper";
 import { freeFireGamingService } from "./src/services/freeFireGamingService";
 import { telegramMemoryBotService } from "./src/services/telegramMemoryBotService";
 import { proactiveExecutiveService } from "./src/services/proactiveExecutiveService";
@@ -342,6 +343,32 @@ async function startServer() {
       let outputTranscriptBuffer = "";
       let thisSessionRef: any;
 
+      const flushTranscripts = (checkNewSessionCmd = true) => {
+        const userText = inputTranscriptBuffer.trim();
+        const aiText = outputTranscriptBuffer.trim();
+        inputTranscriptBuffer = "";
+        outputTranscriptBuffer = "";
+
+        if (userText) {
+          saveMessage("user", userText).catch((e) => console.error("[Server] Failed to save user message:", e));
+          liveCircadianSessionService.recordLiveMessage("user", userText);
+          if (checkNewSessionCmd && liveCircadianSessionService.isExplicitNewSessionCommand(userText)) {
+            console.log(`[Server] 🗣️ Boss explicitly spoke 'new session' command via microphone.`);
+            liveCircadianSessionService.forceNewSession(ai).catch((e) => console.warn("[Server] Force new session error:", e));
+          }
+        }
+        if (aiText) {
+          saveMessage("ai", aiText).catch((e) => console.error("[Server] Failed to save AI message:", e));
+          liveCircadianSessionService.recordLiveMessage("ai", aiText);
+          backgroundTasksService.markTaskNotified("all");
+        }
+        if (userText || aiText) {
+          memoryEngine
+            .maybeAutoExtract(liveCircadianSessionService.getCurrentLiveSessionId(), ai, 4)
+            .catch((e) => console.warn("[Server] Periodic memory extraction failed:", e));
+        }
+      };
+
       const liveModelsToTry = [
         "gemini-3.1-flash-live-preview", "gemini-3.6-flash-native-audio-dialog", "gemini-3.5-flash-lite-exp"];
 
@@ -366,6 +393,7 @@ async function startServer() {
               },
               onerror: (err: any) => {
                 console.error(`[Server] Gemini Live session ERROR on ${modelCandidate} (session=${sessionId}):`, err?.message || err);
+                flushTranscripts(false);
                 if (currentSession === thisSessionRef) {
                   currentSession = undefined;
                   autoReconnect().catch((e) => console.error("[Server] Auto-reconnect catch in onerror:", e));
@@ -373,6 +401,7 @@ async function startServer() {
               },
               onclose: (evt: any) => {
                 console.warn(`[Server] Gemini Live session CLOSED on ${modelCandidate} (session=${sessionId}) code=${evt?.code} reason=${evt?.reason || "n/a"}`);
+                flushTranscripts(false);
                 if (currentSession === thisSessionRef) {
                   currentSession = undefined;
                   autoReconnect().catch((e) => console.error("[Server] Auto-reconnect catch in onclose:", e));
@@ -408,30 +437,13 @@ async function startServer() {
                 if (inputTranscript) inputTranscriptBuffer += inputTranscript;
                 if (message.serverContent?.interrupted) {
                   isSpeakingNotified = false;
+                  flushTranscripts(false);
                   safeSend(JSON.stringify({ interrupted: true }));
                 }
                 if (message.serverContent?.turnComplete) {
                   isSpeakingNotified = false;
                   safeSend(JSON.stringify({ turnComplete: true }));
-                  if (inputTranscriptBuffer.trim()) {
-                    saveMessage("user", inputTranscriptBuffer).catch((e) => console.error("[Server] Failed to save user message:", e));
-                    liveCircadianSessionService.recordLiveMessage("user", inputTranscriptBuffer);
-
-                    // Boss Mandate: Check if Boss explicitly spoke 'new session' / 'naya session'
-                    if (liveCircadianSessionService.isExplicitNewSessionCommand(inputTranscriptBuffer)) {
-                      console.log(`[Server] 🗣️ Boss explicitly spoke 'new session' command via microphone.`);
-                      liveCircadianSessionService.forceNewSession(ai).catch((e) => console.warn("[Server] Force new session error:", e));
-                    }
-                  }
-                  if (outputTranscriptBuffer.trim()) {
-                    saveMessage("ai", outputTranscriptBuffer).catch((e) => console.error("[Server] Failed to save AI message:", e));
-                    liveCircadianSessionService.recordLiveMessage("ai", outputTranscriptBuffer);
-                    backgroundTasksService.markTaskNotified("all");
-                  }
-                  // Extract important facts dynamically during conversation
-                  memoryEngine.maybeAutoExtract(sessionId, ai, 4).catch((e) => console.warn("[Server] Periodic memory extraction failed:", e));
-                  inputTranscriptBuffer = "";
-                  outputTranscriptBuffer = "";
+                  flushTranscripts(true);
                 }
 
                 // Handle Gemini Live Function Calling via Clean Modular Dispatcher
@@ -488,6 +500,33 @@ async function startServer() {
 
           // Successfully established live connection with this candidate & key
           geminiKeyPoolService.recordSuccess(clientItem.keyIndex);
+
+          // Prefill recent spoken/text dialogue turns so reconnects never lose the last few minutes of context
+          try {
+            const recentTurns = await liveCircadianSessionService.getRecentDialogueTurns(12);
+            const { history: liveHistory, trailingUserText } = buildGeminiChatHistory(
+              recentTurns.map((t) => ({
+                isBot: t.sender === "ai",
+                text: t.text,
+                timestamp: t.timestamp,
+              })),
+              undefined,
+              12
+            );
+            const turnsToPrefill = trailingUserText
+              ? [...liveHistory, { role: "user" as const, parts: [{ text: trailingUserText }] }]
+              : liveHistory;
+            if (turnsToPrefill.length > 0) {
+              newSession.sendClientContent({
+                turns: turnsToPrefill,
+                turnComplete: false,
+              });
+              console.log(`[Server] 🧠 Prefilled ${turnsToPrefill.length} recent turns into Gemini Live session.`);
+            }
+          } catch (prefillErr: any) {
+            console.warn("[Server] Failed to prefill live turns:", prefillErr?.message || prefillErr);
+          }
+
           break;
         } catch (err: any) {
           console.warn(`[Server] Live model ${modelCandidate} (Key #${clientItem.keyIndex + 1}) error: ${err?.message || err}`);
