@@ -7,6 +7,7 @@ import { contactsService } from "./contactsService";
 import { dailyUpdateService } from "./dailyUpdateService";
 import { humanBotFirewallService } from "./humanBotFirewallService";
 import { intentClassifierService, ClassifiedIntent, IntentContext } from "./intentClassifierService";
+import { dialogueStateTrackerService } from "./dialogueStateTrackerService";
 import { visionMemoryService } from "./visionMemoryService";
 
 // Sub-engine imports
@@ -2306,17 +2307,8 @@ class WhatsAppBotService {
       }
     }
 
-    // ── LLM-Driven Intent Classification (Replaces Hardcoded Regex Patterns) ──
-    try {
-      const intentResult = await this.classifyAndExecuteOwnerIntent(
-        rawText, replyJid, messageKey, quotedMessage, senderName, senderPhone, isVoiceInput
-      );
-      if (intentResult.handled) {
-        return;
-      }
-    } catch (intentErr: any) {
-      console.warn("[WhatsAppBot] Intent classifier failed, falling through to legacy handlers:", intentErr?.message || intentErr);
-    }
+    // Record turn in Dialogue State Tracker & route directly to Single-Brain Boss AI (ChatGPT-style AUTO tools + full memory)
+    dialogueStateTrackerService.recordUserTurn(replyJid, rawText);
 
     // 0.05 Recent Media Follow-Up Q&A
     const isGroupOrChatHistoryInstruction =
@@ -2438,6 +2430,7 @@ class WhatsAppBotService {
       if (!reply || reply.trim().length === 0) {
         return;
       }
+      dialogueStateTrackerService.recordBotTurn(replyJid, reply);
 
       const wantsVoice = isVoiceInput || /\b(voice|audio|speak|bolo|sunao|bol\s*kar|bol\s*ke|aawaz|voice\s*note)\b/i.test(rawText);
       const wantsTranscript = !isVoiceInput || /\b(transcript|text|likh\s*ke|likho|dono|both|transcript\s*\+\s*voice|voice\s*\+\s*transcript|write)\b/i.test(rawText);
@@ -3408,15 +3401,23 @@ class WhatsAppBotService {
     senderPhone: string = "owner",
     isVoiceInput: boolean = false
   ): Promise<{ handled: boolean; replyText?: string }> {
-    const recentBossMsgs = await whatsappHistoryEngine.getRecentBossContext(replyJid, 5);
+    const recentBossMsgs = await whatsappHistoryEngine.getRecentBossContext(replyJid, 8);
+    const priorBossMsgs = recentBossMsgs.filter((m, idx) => {
+      const isTrailingCurrent = idx === recentBossMsgs.length - 1 && m.senderPhone !== "bot" && m.text.trim() === rawText.trim();
+      return !isTrailingCurrent;
+    });
     const context: IntentContext = {
       platform: "whatsapp",
       isGroup: false,
       isOwner: true,
       senderName,
       senderPhone,
+      chatId: replyJid,
       quotedMessage: quotedMessage?.text,
-      recentMessages: recentBossMsgs.slice(-4).map((m) => `${m.senderName}: "${m.text}"`),
+      recentMessages: priorBossMsgs.slice(-6).map((m) => {
+        const isBot = m.senderPhone === "bot" || /^(?:friday|bot)/i.test(m.senderName || "");
+        return `${isBot ? "Friday" : m.senderName}: ${m.text}`;
+      }),
       timeOfDay: new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }),
       userTimezone: "Asia/Kolkata"
     };
@@ -3435,7 +3436,11 @@ class WhatsAppBotService {
 
     // Execute the classified intent
     try {
-      return await this.executeOwnerIntent(classified, { replyJid, messageKey, quotedMessage, isVoiceInput, senderName, senderPhone, rawText });
+      const execRes = await this.executeOwnerIntent(classified, { replyJid, messageKey, quotedMessage, isVoiceInput, senderName, senderPhone, rawText });
+      if (execRes.handled && execRes.replyText) {
+        dialogueStateTrackerService.recordBotTurn(replyJid, execRes.replyText);
+      }
+      return execRes;
     } catch (execErr: any) {
       console.warn("[WhatsAppBot] executeOwnerIntent failed, falling through:", execErr?.message || execErr);
       return { handled: false };

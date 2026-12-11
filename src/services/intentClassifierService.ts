@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { DEFAULT_GEMINI_MODEL_CHAIN, geminiKeyPoolService } from "./geminiKeyPoolService";
 import { dialogueStateTrackerService } from "./dialogueStateTrackerService";
+import { buildGeminiChatHistory } from "../utils/geminiHistoryHelper";
 
 export interface ClassifiedIntent {
   action: string;
@@ -541,31 +542,21 @@ class IntentClassifierService {
     const systemPrompt = this.buildSystemPrompt(context);
 
     // ── Phase 2: Multi-Turn Conversation History Structuring ──
-    const multiTurnContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
-
-    if (context.recentMessages && context.recentMessages.length > 0) {
-      for (const m of context.recentMessages.slice(-6)) {
-        if (!m || typeof m !== "string") continue;
-        const isBot = /^(?:Friday|Bot|Assistant|AI|🌙 Personal chief executive)/i.test(m);
-        multiTurnContents.push({
-          role: isBot ? "model" : "user",
-          parts: [{ text: m }],
-        });
-      }
-    }
-
-    // Ensure valid turn alternation before the final user message
-    if (multiTurnContents.length > 0 && multiTurnContents[multiTurnContents.length - 1].role === "user") {
-      multiTurnContents.push({
-        role: "model",
-        parts: [{ text: "Context acknowledged." }],
-      });
-    }
-
-    multiTurnContents.push({
-      role: "user",
-      parts: [{ text: effectiveUserText }],
-    });
+    const parsedRecent = (context.recentMessages || [])
+      .filter((m): m is string => typeof m === "string" && m.trim().length > 0)
+      .slice(-6)
+      .map((m) => ({
+        isBot: /^(?:Friday|Bot|Assistant|AI|🌙 Personal chief executive)/i.test(m.trim()),
+        text: m.trim(),
+      }));
+    const { history: builtHistory, trailingUserText } = buildGeminiChatHistory(parsedRecent, userText, 8);
+    const finalUserInput = trailingUserText
+      ? `[Previous message]: ${trailingUserText}\n[Current message]: ${effectiveUserText}`
+      : effectiveUserText;
+    const multiTurnContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [
+      ...builtHistory,
+      { role: "user", parts: [{ text: finalUserInput }] },
+    ];
 
     // Try each model in the model chain sequentially with Tier 3 Intent Client
     const { getIntentGeminiClient } = await import("./geminiKeyPoolService");
@@ -579,7 +570,7 @@ class IntentClassifierService {
           config: {
             systemInstruction: systemPrompt,
             tools: [{ functionDeclarations: INTENT_FUNCTION_DECLARATIONS as any }],
-            toolConfig: { functionCallingConfig: { mode: "ANY" as any } },
+            toolConfig: { functionCallingConfig: { mode: "AUTO" as any } },
             temperature: 0.1,
             maxOutputTokens: 1024,
           },

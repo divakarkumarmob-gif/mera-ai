@@ -611,6 +611,75 @@ export class SemanticIntentEngine {
           required: ["pnrOrTrain"]
         }
       },
+      {
+        name: "scan_website_security",
+        description: "Scan a website/URL for vulnerabilities, phishing risk, security headers, SSL and exposed paths. Use when Boss says 'link scan karo', 'website security check karo', 'ye link safe hai kya', 'scan url'.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            urlOrDomain: { type: "STRING", description: "URL or domain to scan" },
+            scanMode: { type: "STRING", description: "'deep', 'audit', or 'link' (default: 'deep')" }
+          },
+          required: ["urlOrDomain"]
+        }
+      },
+      {
+        name: "analyze_youtube_video",
+        description: "Analyze a YouTube video URL/ID to extract summary, chapters, or answer a specific question.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            videoUrl: { type: "STRING", description: "YouTube video URL or video ID" },
+            question: { type: "STRING", description: "Optional specific question about the video" }
+          },
+          required: ["videoUrl"]
+        }
+      },
+      {
+        name: "save_daily_update",
+        description: "Save or log Boss's daily update/journal note for today.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            updateText: { type: "STRING", description: "Daily update content to save" }
+          },
+          required: ["updateText"]
+        }
+      },
+      {
+        name: "get_daily_update",
+        description: "Retrieve Boss's saved daily update for today, yesterday, or a specific date.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            dateWord: { type: "STRING", description: "Date keyword e.g. 'today', 'aaj', 'kal', 'yesterday', or YYYY-MM-DD" }
+          },
+          required: []
+        }
+      },
+      {
+        name: "get_routine",
+        description: "Get Boss's saved weekly/daily timetable or schedule routine.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            dayQuery: { type: "STRING", description: "Optional day name e.g. 'Monday', 'aaj'" }
+          },
+          required: []
+        }
+      },
+      {
+        name: "get_whatsapp_messages",
+        description: "Fetch recent WhatsApp messages or conversation history with a contact or across chats.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            contactNameOrPhone: { type: "STRING", description: "Optional contact name or phone number; omit or 'all' for overall recent messages" },
+            limit: { type: "NUMBER", description: "Max messages to return (default: 15)" }
+          },
+          required: []
+        }
+      },
     ];
 
     // Deduplicate by function name to protect against Gemini API 400 "Duplicate function declaration found" errors
@@ -1126,6 +1195,61 @@ export class SemanticIntentEngine {
           args?.year ? Number(args.year) : undefined
         );
         return res;
+      }
+
+      if (toolName === "scan_website_security") {
+        const { runWebsiteSecurityScan } = await import("./websiteSecurityCommands");
+        const mode = args?.scanMode === "audit" ? "audit" : args?.scanMode === "link" ? "link" : "deep";
+        const report = await runWebsiteSecurityScan(String(args?.urlOrDomain || ""), mode);
+        return { success: true, message: report };
+      }
+
+      if (toolName === "analyze_youtube_video") {
+        const { youtubeService } = await import("./youtubeService");
+        const url = String(args?.videoUrl || "");
+        if (args?.question) {
+          const res = await youtubeService.queryVideoTimestamp(url, String(args.question));
+          return { success: true, message: res.answer, exactTimestamp: res.exactTimestamp };
+        }
+        const analysis = await youtubeService.analyzeVideo(url);
+        return { success: true, summary: analysis, message: analysis?.summary || "YouTube analysis complete." };
+      }
+
+      if (toolName === "save_daily_update") {
+        const { dailyUpdateService } = await import("./dailyUpdateService");
+        await dailyUpdateService.appendUpdate(String(args?.updateText || ""));
+        return { success: true, message: "📝 Aaj ka daily update save kar diya hai!" };
+      }
+
+      if (toolName === "get_daily_update") {
+        const { dailyUpdateService, resolveRelativeDateIST } = await import("./dailyUpdateService");
+        const date = resolveRelativeDateIST(args?.dateWord ? String(args.dateWord) : "today");
+        const update = await dailyUpdateService.getUpdateForDate(date);
+        return { success: true, message: update?.text || `📅 ${date} ke liye koi update saved nahi hai.` };
+      }
+
+      if (toolName === "get_routine") {
+        const { bossRoutineService } = await import("./bossRoutineService");
+        const slots = await bossRoutineService.getAllRoutineSlots();
+        const dayArg = args?.dayQuery ? String(args.dayQuery).trim().toLowerCase() : "";
+        const filtered = dayArg
+          ? slots.filter((s) => `${s.title} ${s.activity}`.toLowerCase().includes(dayArg))
+          : slots;
+        const list = filtered.length > 0 ? filtered : slots;
+        const routineText =
+          list.length > 0
+            ? list.map((s) => `• ${s.timeRangeStr}: ${s.title} — ${s.activity}`).join("\n")
+            : "Abhi koi routine slots saved nahi hain.";
+        return { success: true, message: routineText, slots: list };
+      }
+
+      if (toolName === "get_whatsapp_messages") {
+        const { whatsappHistoryEngine } = await import("./whatsapp/whatsappHistoryEngine");
+        const conv = await whatsappHistoryEngine.getConversationSummaryAndHistory(
+          String(args?.contactNameOrPhone || "all"),
+          Number(args?.limit) || 15
+        );
+        return { success: true, message: conv.summary || "Koi WhatsApp messages nahi mile.", summary: conv.summary };
       }
     } catch (err: any) {
       console.warn(`[SemanticIntentEngine] Tool execution error for ${toolName}:`, err);
