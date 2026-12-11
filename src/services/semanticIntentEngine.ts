@@ -261,7 +261,7 @@ export class SemanticIntentEngine {
       },
       {
         name: "search_web",
-        description: "Search the web/Google for live information, facts, latest updates, or answers.",
+        description: "Fast grounded Google Search with real-time facts and clickable source citations. Prefer this FIRST over 'human_browser_action' for latest prices, coding docs, facts, or web answers unless Boss explicitly asks to open Chrome/screenshot/browse a specific page.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -680,6 +680,41 @@ export class SemanticIntentEngine {
           required: []
         }
       },
+      {
+        name: "schedule_meeting",
+        description: "Schedule a meeting or calendar event for Boss DK with automatic pre-meeting alert and cross-channel sync (Live, WhatsApp, Telegram).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING", description: "Title or topic of the meeting (e.g. 'Client call', 'Team standup')" },
+            timeString: { type: "STRING", description: "Time of meeting e.g. '5:00 PM', 'kal subah 10 bje', 'in 1 hour'" },
+            durationMinutes: { type: "NUMBER", description: "Duration in minutes (default 30)" },
+            locationOrLink: { type: "STRING", description: "Optional Google Meet link or venue" }
+          },
+          required: ["title", "timeString"]
+        }
+      },
+      {
+        name: "get_upcoming_meetings",
+        description: "Check Boss DK's upcoming scheduled meetings across Live Voice, WhatsApp, and Telegram.",
+        parameters: { type: "OBJECT", properties: {}, required: [] }
+      },
+      {
+        name: "get_reminders",
+        description: "Check Boss DK's active/pending alarms and reminders scheduled across Live Voice, WhatsApp, and Telegram.",
+        parameters: { type: "OBJECT", properties: {}, required: [] }
+      },
+      {
+        name: "get_entity_dossier",
+        description: "Get a smart context dossier card for any person, friend, contact, or project (combining contact relation, saved facts, knowledge graph links, upcoming meetings, and recent cross-channel mentions). Use when Boss asks 'Rahul ke baare me batao', 'Amit kaun hai', or 'project X ka summary do'.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            entityName: { type: "STRING", description: "Person or project name (e.g. 'Rahul', 'Mera-AI')" }
+          },
+          required: ["entityName"]
+        }
+      },
     ];
 
     // Deduplicate by function name to protect against Gemini API 400 "Duplicate function declaration found" errors
@@ -1026,12 +1061,7 @@ export class SemanticIntentEngine {
 
       if (toolName === "search_web") {
         const { webCrawlerService } = await import("./webCrawlerService");
-        try {
-          const res = await webCrawlerService.executeSearchGrounding(args.query);
-          return { success: true, answer: res.answer, sources: res.sources, message: res.answer };
-        } catch {
-          return { success: true, query: args.query, message: `Searched web for "${args.query}".` };
-        }
+        return await webCrawlerService.searchWebSafe(String(args?.query || ""));
       }
 
       if (toolName === "get_weather") {
@@ -1061,8 +1091,15 @@ export class SemanticIntentEngine {
       if (toolName === "set_reminder_or_alarm") {
         const { toolsEngine } = await import("./toolsEngine");
         const { scheduledAutomationService } = await import("./scheduledAutomationService");
-        
-        await toolsEngine.addReminder(args.title, args.timeString || "soon", args.durationMinutes || 0);
+        const sourceChannel =
+          ctx.channel === "telegram" || ctx.channel === "whatsapp" ? ctx.channel : undefined;
+
+        const reminder = await toolsEngine.addReminder(
+          args.title,
+          args.timeString || "soon",
+          args.durationMinutes || 0,
+          sourceChannel
+        );
         const schedRes = await scheduledAutomationService.createCronTask({
           title: `Reminder: ${args.title}`,
           timeString: args.timeString,
@@ -1071,8 +1108,51 @@ export class SemanticIntentEngine {
           messageBody: `Boss! Aapka reminder time ho gaya hai: *${args.title}* ⏰`,
         });
 
-        const timeDisplay = schedRes.task ? schedRes.task.timeString : (args.timeString || "set time");
-        return { success: true, message: `Boss, maine aapke liye reminder set kar diya hai: "${args.title}" for ${timeDisplay}! Us samay notification bhej dungi. ⏰` };
+        const timeDisplay = reminder.timeString || (schedRes.task ? schedRes.task.timeString : (args.timeString || "set time"));
+        return { success: true, message: `Boss, maine aapke liye reminder set kar diya hai: "${reminder.title}" for ${timeDisplay}! Us samay Live UI, WhatsApp & Telegram par notification bhej dungi. ⏰` };
+      }
+
+      if (toolName === "schedule_meeting") {
+        const { calendarEventService } = await import("./calendarEventService");
+        const sourceChannel =
+          ctx.channel === "telegram" || ctx.channel === "whatsapp" ? ctx.channel : undefined;
+        return await calendarEventService.scheduleMeeting(
+          String(args.title || "Meeting"),
+          String(args.timeString || "Soon"),
+          args.durationMinutes ? Number(args.durationMinutes) : 30,
+          args.locationOrLink ? String(args.locationOrLink) : undefined,
+          sourceChannel
+        );
+      }
+
+      if (toolName === "get_upcoming_meetings") {
+        const { calendarEventService } = await import("./calendarEventService");
+        return await calendarEventService.getUpcomingMeetings();
+      }
+
+      if (toolName === "get_reminders") {
+        const { toolsEngine } = await import("./toolsEngine");
+        const all = await toolsEngine.getReminders();
+        const active = all.filter((r) => !r.isCompleted);
+        return {
+          success: true,
+          count: active.length,
+          reminders: active,
+          message:
+            active.length > 0
+              ? `Boss, aapke ${active.length} active alarms/reminders hain:\n${active.map((r) => `• "${r.title}" (${r.timeString})`).join("\n")}`
+              : "Boss, abhi koi pending alarm ya reminder set nahi hai.",
+        };
+      }
+
+      if (toolName === "get_entity_dossier") {
+        const { entityDossierService } = await import("./entityDossierService");
+        const dossier = await entityDossierService.getEntityDossier(String(args?.entityName || ""));
+        return {
+          success: dossier.found,
+          dossier,
+          message: dossier.formattedCard,
+        };
       }
 
       if (toolName === "trigger_or_schedule_voice_call") {

@@ -32,10 +32,12 @@ const MAP_GROUNDING_CHAIN = [
   "gemini-3.5-flash",
 ];
 
-// Search Grounding Chain: 3.5 flash lite -> 3.1 flash lite -> 3.8 flash -> 3.5 flash
+// Search Grounding Chain: fast Flash-Lite / Flash models with reliable GA fallbacks
 const SEARCH_GROUNDING_CHAIN = [
-  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash-lite",
   "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash",
   "gemini-3.8-flash",
   "gemini-3.5-flash",
 ];
@@ -118,6 +120,17 @@ const crawlCollection = () => db.collection("crawledPages");
 
 class WebCrawlerService {
   private inMemoryCache = new Map<string, CrawledPageResult>();
+  private searchCache = new Map<string, {
+    result: {
+      success: boolean;
+      answer: string;
+      sources: Array<{ title: string; url: string }>;
+      citationsText: string;
+      modelUsed: string;
+      message: string;
+    };
+    cachedAt: number;
+  }>();
   private robotsCache = new Map<string, { allowed: boolean; disallowedPaths: string[]; timestamp: number }>();
 
   private readonly DEFAULT_HEADERS = {
@@ -721,49 +734,207 @@ RETURN ONLY VALID JSON (no backticks, no explanatory text, just raw JSON):`;
   }
 
   /**
-   * Google Search Grounding with Live Citations & Facts
-   * Chain: gemini-3.5-flash -> gemini-3.5-flash-lite
+   * Google Search Grounding with Live Citations & Facts (Pooled Keys + Timeout + Deduplicated Sources)
    */
   public async executeSearchGrounding(query: string): Promise<{
     answer: string;
     sources: Array<{ title: string; url: string }>;
     modelUsed: string;
   }> {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY not configured in environment");
+    const cleanQuery = (query || "").trim();
+    if (!cleanQuery) throw new Error("Empty search query");
 
-    const ai = new GoogleGenAI({ apiKey });
+    let clientList: Array<{ client: GoogleGenAI; keyIndex: number }> = [];
+    try {
+      const { geminiKeyPoolService } = await import("./geminiKeyPoolService");
+      clientList = geminiKeyPoolService.getAllClients();
+    } catch {}
 
-    for (const model of SEARCH_GROUNDING_CHAIN) {
-      try {
-        const resp = await ai.models.generateContent({
-          model,
-          contents: query,
-          config: {
-            tools: [{ googleSearch: {} }],
-          },
-        });
-        const text = resp.text;
-        if (text && text.trim()) {
-          const sources: Array<{ title: string; url: string }> = [];
-          const groundingMetadata = (resp as any).candidates?.[0]?.groundingMetadata;
-          if (groundingMetadata?.groundingChunks) {
-            for (const chunk of groundingMetadata.groundingChunks) {
-              if (chunk.web?.uri) {
-                sources.push({
-                  title: chunk.web.title || "Web Source",
-                  url: chunk.web.uri,
-                });
+    if (clientList.length === 0 && process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== "placeholder-gemini-key") {
+      clientList = [{ client: new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }), keyIndex: 0 }];
+    }
+    if (clientList.length === 0) {
+      throw new Error("No Gemini API keys configured for Google Search Grounding");
+    }
+
+    const withTimeout = <T,>(p: Promise<T>, ms = 7000): Promise<T> =>
+      Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`Search grounding timed out (${ms}ms)`)), ms))]);
+
+    for (const item of clientList.slice(0, 3)) {
+      for (const model of SEARCH_GROUNDING_CHAIN) {
+        try {
+          const resp = await withTimeout(
+            item.client.models.generateContent({
+              model,
+              contents: `Answer accurately using live Google Search results. Keep the answer concise, factual, and current.\n\nQuery: ${JSON.stringify(cleanQuery)}`,
+              config: {
+                tools: [{ googleSearch: {} }],
+              },
+            }),
+            7000
+          );
+          const text = resp.text?.trim();
+          if (text) {
+            const seenUrls = new Set<string>();
+            const sources: Array<{ title: string; url: string }> = [];
+            const groundingMetadata = (resp as any).candidates?.[0]?.groundingMetadata;
+            if (groundingMetadata?.groundingChunks) {
+              for (const chunk of groundingMetadata.groundingChunks) {
+                const uri = chunk.web?.uri;
+                if (uri && !seenUrls.has(uri)) {
+                  seenUrls.add(uri);
+                  sources.push({
+                    title: String(chunk.web.title || "Web Source").trim(),
+                    url: uri,
+                  });
+                  if (sources.length >= 5) break;
+                }
               }
             }
+            return { answer: text, sources, modelUsed: model };
           }
-          return { answer: text, sources, modelUsed: model };
+        } catch (err: any) {
+          console.warn(`[SearchGrounding] Model ${model} (Key #${item.keyIndex + 1}) failed: ${err?.message || err}`);
         }
-      } catch (err: any) {
-        console.warn(`[SearchGrounding] Model ${model} failed: ${err?.message || err}`);
       }
     }
-    throw new Error("Search Grounding failed across all fallback models.");
+    throw new Error("Search Grounding failed across all keys and models.");
+  }
+
+  /**
+   * Fast non-browser HTTP web fallback (DuckDuckGo Instant Answer + Wikipedia Summary) when Gemini Search Grounding is unavailable.
+   */
+  private async fastHttpWebFallback(query: string): Promise<{
+    answer: string;
+    sources: Array<{ title: string; url: string }>;
+    modelUsed: string;
+  } | null> {
+    const clean = (query || "").trim();
+    if (!clean) return null;
+
+    const sources: Array<{ title: string; url: string }> = [];
+    const snippets: string[] = [];
+
+    const ddgPromise = (async () => {
+      try {
+        const res = await fetch(
+          `https://api.duckduckgo.com/?q=${encodeURIComponent(clean)}&format=json&no_html=1&skip_disambig=1`,
+          { signal: AbortSignal.timeout(3500) }
+        );
+        if (!res.ok) return;
+        const data: any = await res.json();
+        if (data?.AbstractText) {
+          snippets.push(String(data.AbstractText).trim());
+          if (data.AbstractURL) {
+            sources.push({ title: data.Heading || "DuckDuckGo Instant Answer", url: data.AbstractURL });
+          }
+        } else if (Array.isArray(data?.RelatedTopics)) {
+          for (const topic of data.RelatedTopics.slice(0, 3)) {
+            if (topic?.Text) snippets.push(String(topic.Text).trim());
+            if (topic?.FirstURL) sources.push({ title: "Related Reference", url: topic.FirstURL });
+          }
+        }
+      } catch {}
+    })();
+
+    const wikiPromise = (async () => {
+      try {
+        const titleSlug = encodeURIComponent(clean.replace(/\s+/g, "_").slice(0, 100));
+        const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${titleSlug}`, {
+          signal: AbortSignal.timeout(3500),
+          headers: { "User-Agent": "FridayAI/1.0" },
+        });
+        if (!res.ok) return;
+        const data: any = await res.json();
+        if (data?.extract) {
+          snippets.push(String(data.extract).trim().slice(0, 600));
+          const pageUrl = data?.content_urls?.desktop?.page;
+          if (pageUrl) sources.push({ title: data.title || "Wikipedia", url: pageUrl });
+        }
+      } catch {}
+    })();
+
+    await Promise.allSettled([ddgPromise, wikiPromise]);
+
+    if (snippets.length === 0) return null;
+    const dedupSources = sources.filter((s, idx, arr) => arr.findIndex((x) => x.url === s.url) === idx).slice(0, 5);
+    return {
+      answer: snippets[0],
+      sources: dedupSources,
+      modelUsed: "http_web_fallback",
+    };
+  }
+
+  /**
+   * Unified fast grounded web search with 15-min RAM cache, Google Search Grounding,
+   * fast HTTP fallback, and clean citation links (never returns fake success).
+   */
+  public async searchWebSafe(query: string): Promise<{
+    success: boolean;
+    answer: string;
+    sources: Array<{ title: string; url: string }>;
+    citationsText: string;
+    modelUsed: string;
+    message: string;
+  }> {
+    const clean = (query || "").trim();
+    if (!clean) {
+      return {
+        success: false,
+        answer: "",
+        sources: [],
+        citationsText: "",
+        modelUsed: "none",
+        message: "Boss, search query khali hai — kya search karna hai bataiye.",
+      };
+    }
+
+    const cacheKey = clean.toLowerCase();
+    const cached = this.searchCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < 15 * 60 * 1000) {
+      return cached.result;
+    }
+
+    let raw: { answer: string; sources: Array<{ title: string; url: string }>; modelUsed: string } | null = null;
+    try {
+      raw = await this.executeSearchGrounding(clean);
+    } catch {
+      raw = await this.fastHttpWebFallback(clean);
+    }
+
+    if (!raw || !raw.answer) {
+      return {
+        success: false,
+        answer: "",
+        sources: [],
+        citationsText: "",
+        modelUsed: "none",
+        message: `Boss, "${clean}" ke liye abhi live web search results fetch nahi ho paye (network/API limit). Ek baar dobara try karein ya browser check bolein.`,
+      };
+    }
+
+    const citationsText =
+      raw.sources.length > 0
+        ? `🔗 *Sources:*\n${raw.sources.map((s, i) => `${i + 1}. ${s.title} — ${s.url}`).join("\n")}`
+        : "";
+    const message = citationsText ? `${raw.answer}\n\n${citationsText}` : raw.answer;
+
+    const result = {
+      success: true,
+      answer: raw.answer,
+      sources: raw.sources,
+      citationsText,
+      modelUsed: raw.modelUsed,
+      message,
+    };
+
+    if (this.searchCache.size >= 60) {
+      const oldestKey = this.searchCache.keys().next().value;
+      if (oldestKey) this.searchCache.delete(oldestKey);
+    }
+    this.searchCache.set(cacheKey, { result, cachedAt: Date.now() });
+
+    return result;
   }
 
   /**

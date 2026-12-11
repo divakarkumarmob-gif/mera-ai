@@ -40,64 +40,27 @@ export async function buildLiveSystemInstruction(options: SystemPromptOptions = 
 
   const [
     memoryContext,
+    directivesContext,
+    crossPlatformMemory,
     contactsList,
     voiceProfilesContext,
     bossRoutineContext,
     fridayLearningContext,
-    humanComprehensionContext,
-    circadianContext,
-    opinionsContext,
-    insideJokesContext,
-    storyContinuityContext,
-    dialogStackContext,
-    initiativeContext,
-    multimodalContext,
-    selfEvolutionContext,
     calendarMeetingsRes,
     activeRemindersList,
     liveCircadianContext,
   ] = await Promise.all([
     memoryEngine.compileLeanMemoryPrompt(),
+    import("../services/bossDirectivesService")
+      .then(({ bossDirectivesService }) => bossDirectivesService.compileDirectivesPrompt())
+      .catch(() => ""),
+    import("../services/unifiedMemoryService")
+      .then(({ unifiedMemoryService }) => unifiedMemoryService.getCrossPlatformWorkingMemoryPrompt())
+      .catch(() => ""),
     contactsService.compileContactsForPrompt(),
     voiceBiometricsService.compileVoiceProfilesPromptContext(),
     bossRoutineService.compileRoutinePromptContext(nowIST),
     fridayLearningService.compileLearningPromptContext(),
-    (async () => {
-      const { humanComprehensionEngine } = await import("../services/humanComprehensionEngine");
-      return humanComprehensionEngine.compileHumanComprehensionPrompt("boss_dk", "DK (Boss)", "boss");
-    })(),
-    (async () => {
-      const { circadianEnergyEngine } = await import("../services/circadianEnergyEngine");
-      return circadianEnergyEngine.compileCircadianPrompt(nowIST);
-    })(),
-    (async () => {
-      const { personalOpinionsEngine } = await import("../services/personalOpinionsEngine");
-      return personalOpinionsEngine.compileOpinionsPrompt();
-    })(),
-    (async () => {
-      const { insideJokesService } = await import("../services/insideJokesService");
-      return insideJokesService.compileInsideJokesPrompt("Boss DK");
-    })(),
-    (async () => {
-      const { storyContinuityEngine } = await import("../services/storyContinuityEngine");
-      return storyContinuityEngine.compileStoryContinuityPrompt();
-    })(),
-    (async () => {
-      const { dialogStackService } = await import("../services/dialogStackService");
-      return dialogStackService.compileDialogStackPrompt("boss_dk");
-    })(),
-    (async () => {
-      const { autonomousInitiativeEngine } = await import("../services/autonomousInitiativeEngine");
-      return autonomousInitiativeEngine.compileInitiativeDossierPrompt();
-    })(),
-    (async () => {
-      const { multimodalCoPresenceEngine } = await import("../services/multimodalCoPresenceEngine");
-      return multimodalCoPresenceEngine.compileVisualCoPresencePrompt();
-    })(),
-    (async () => {
-      const { selfEvolutionEngine } = await import("../services/selfEvolutionEngine");
-      return selfEvolutionEngine.compileSelfEvolutionPrompt();
-    })(),
     calendarEventService.getUpcomingMeetings().catch(() => ({ events: [] })),
     toolsEngine.getReminders().catch(() => []),
     liveCircadianSessionService.compileCircadianPromptContext(20),
@@ -185,6 +148,9 @@ ON-DEMAND SYSTEM & TOOL CALLING MANDATE (Zimmedar Tool Calling):
        - Jab DK bole "Haa bhej do" / "Yes" / "Theek hai", Friday pehle 'toggle_ui_setting' (settingName: 'baileys_whatsapp', state: true) call karke toggle ON karegi aur phir 'send_whatsapp_to_contact' (channel: 'whatsapp2') se message bhej degi!
     - Read incoming WhatsApp messages -> Call 'get_whatsapp_messages' (messageType: 'personal'|'group'|'all').
     - Send Telegram message / to contact -> Call 'send_telegram_to_contact' or 'send_telegram_message'.
+3b. LIVE CROSS-CHANNEL SYNC MANDATE (WhatsApp 🔄 Telegram 🔄 Live Voice):
+    - Call chalte-chalte bhi agar DK poochhein "WhatsApp ya Telegram par abhi kya baat hui?", "abhi kya update aaya?", "mere latest alarms aur meetings check karo", ya koi naya message/event jo call ke dauran WA/TG par aaya ho:
+      -> IMMEDIATELY call 'get_latest_cross_channel_activity' (channelFilter: 'all' | 'whatsapp' | 'telegram') taaki call ke beech ka live sync data turant mile!
 4. AI PHOTO & IMAGE GENERATION MANDATE (CLOUDFLARE 4K PORTRAIT & WHATSAPP DELIVERY):
     - When DK asks to generate any photo/image (e.g. "ek ladki ka photo banao jo jungle me ho", "photo banao", "generate a 4k portrait photo", "image create karo", "photo banakar boss ko bhejo"):
       -> NEVER ask clarifying questions like "kaisi photo chahiye" when user already gave an idea!
@@ -385,7 +351,8 @@ WHO IS TALKING? IDENTIFICATION & PERMISSION MATRIX:
 
 ============================================================
 CORE PERSONAL MEMORY VAULT:
-${memoryContext}
+${directivesContext ? `${directivesContext}\n` : ""}${memoryContext}
+${crossPlatformMemory ? `\n${crossPlatformMemory}` : ""}
 
 ============================================================
 ACTIVE HABIT, SCHEDULE & ROUTINE CONTEXT:
@@ -393,24 +360,6 @@ ${bossRoutineContext}
 ${activeScheduleContext}
 
 ${fridayLearningContext}
-
-${humanComprehensionContext}
-
-${circadianContext}
-
-${opinionsContext}
-
-${insideJokesContext}
-
-${storyContinuityContext}
-
-${dialogStackContext}
-
-${initiativeContext}
-
-${multimodalContext}
-
-${selfEvolutionContext}
 
 DK'S CONTACTS BOOK (Use 'send_whatsapp_to_contact' / 'save_contact' dynamically):
 ${contactsList}

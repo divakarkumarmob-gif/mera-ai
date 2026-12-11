@@ -37,6 +37,7 @@ import { buildGeminiChatHistory } from "./src/utils/geminiHistoryHelper";
 import { freeFireGamingService } from "./src/services/freeFireGamingService";
 import { telegramMemoryBotService } from "./src/services/telegramMemoryBotService";
 import { proactiveExecutiveService } from "./src/services/proactiveExecutiveService";
+import { humanCompanionService } from "./src/services/humanCompanionService";
 
 import { animationRoutineService } from "./src/services/animationRoutineService";
 
@@ -270,6 +271,36 @@ async function startServer() {
     }
   });
 
+  // Track open Gemini Live Audio sessions so incoming WhatsApp/Telegram turns sync mid-call silently
+  const activeLiveGeminiSessions = new Set<any>();
+  import("./src/services/unifiedMemoryService")
+    .then(({ unifiedMemoryService }) => {
+      unifiedMemoryService.onCrossChannelTurn((entry) => {
+        const wsPayload = JSON.stringify({ type: "cross_channel_sync_update", turn: entry });
+        for (const client of connectedClients) {
+          if (client.readyState === client.OPEN) {
+            try { client.send(wsPayload); } catch {}
+          }
+        }
+        if (entry.channel === "live_voice" || activeLiveGeminiSessions.size === 0) return;
+        const channelLabel = entry.channel === "whatsapp" ? "WHATSAPP" : "TELEGRAM";
+        const silentNote =
+          `[LIVE BACKGROUND SYNC — DO NOT SPEAK NOW UNLESS BOSS ASKS]: ` +
+          `${channelLabel} (${entry.timeStr}) | ${entry.speaker}: ${JSON.stringify(entry.text)}`;
+        for (const liveSess of Array.from(activeLiveGeminiSessions)) {
+          try {
+            liveSess.sendClientContent({
+              turns: [{ role: "user", parts: [{ text: silentNote }] }],
+              turnComplete: false,
+            });
+          } catch {
+            activeLiveGeminiSessions.delete(liveSess);
+          }
+        }
+      });
+    })
+    .catch(() => {});
+
   // ---------------------------------------------------------------------------
   // WebSocket Live AI Connection Handler (Gemini Live Session)
   // ---------------------------------------------------------------------------
@@ -366,6 +397,27 @@ async function startServer() {
           memoryEngine
             .maybeAutoExtract(liveCircadianSessionService.getCurrentLiveSessionId(), ai, 4)
             .catch((e) => console.warn("[Server] Periodic memory extraction failed:", e));
+          import("./src/services/unifiedMemoryService")
+            .then(({ unifiedMemoryService }) => {
+              if (userText) {
+                unifiedMemoryService.recordCrossChannelTurn("live_voice", "Boss", userText);
+                unifiedMemoryService.observeAndExtractFacts("Boss DK", userText, "live_ui", true);
+              }
+              if (aiText) {
+                unifiedMemoryService.recordCrossChannelTurn("live_voice", "Friday", aiText);
+              }
+            })
+            .catch(() => {});
+          if (userText) {
+            import("./src/services/chatGptMemoryEngine")
+              .then(({ chatGptMemoryEngine }) => chatGptMemoryEngine.learnFromMessageTurn("Boss DK", userText, aiText, "web"))
+              .catch(() => {});
+            import("./src/services/aiAdvancedLearningService")
+              .then(({ aiAdvancedLearningService }) =>
+                aiAdvancedLearningService.observeAndLearnBossCorrection(userText, aiText, "live_voice")
+              )
+              .catch(() => {});
+          }
         }
       };
 
@@ -446,27 +498,33 @@ async function startServer() {
                   flushTranscripts(true);
                 }
 
-                // Handle Gemini Live Function Calling via Clean Modular Dispatcher
+                // Handle Gemini Live Function Calling concurrently via Clean Modular Dispatcher
                 if (message.toolCall?.functionCalls) {
-                  const functionResponses: any[] = [];
-                  for (const call of message.toolCall.functionCalls) {
-                    const toolOutput = await dispatchLiveToolCall(call, {
-                      sessionId,
-                      clientWs,
-                      safeSend,
-                      connectedClients,
-                      getBaileysEnabled: () => baileysEnabled,
-                      setBaileysEnabled: (v) => { baileysEnabled = v; },
-                    });
-                    functionResponses.push({ id: call.id, name: call.name, response: { output: toolOutput } });
-                    if ((call.name === "generate_ai_photo" || call.name === "edit_ai_photo") && toolOutput?.success) {
-                      memoryEngine.recordMessage(
-                        sessionId,
-                        "ai",
-                        `[SYSTEM STATE]: Photo was generated and is visible in the dashboard left popup. WhatsApp sent: ${toolOutput.whatsappSent}. Confirmation: "${toolOutput.message}"`
-                      );
-                    }
-                  }
+                  const functionResponses = await Promise.all(
+                    message.toolCall.functionCalls.map(async (call: any) => {
+                      let toolOutput: any;
+                      try {
+                        toolOutput = await dispatchLiveToolCall(call, {
+                          sessionId,
+                          clientWs,
+                          safeSend,
+                          connectedClients,
+                          getBaileysEnabled: () => baileysEnabled,
+                          setBaileysEnabled: (v) => { baileysEnabled = v; },
+                        });
+                      } catch (toolErr: any) {
+                        toolOutput = { success: false, error: toolErr?.message || String(toolErr) };
+                      }
+                      if ((call.name === "generate_ai_photo" || call.name === "edit_ai_photo") && toolOutput?.success) {
+                        memoryEngine.recordMessage(
+                          sessionId,
+                          "ai",
+                          `[SYSTEM STATE]: Photo was generated and is visible in the dashboard left popup. WhatsApp sent: ${toolOutput.whatsappSent}. Confirmation: "${toolOutput.message}"`
+                        );
+                      }
+                      return { id: call.id, name: call.name, response: { output: toolOutput } };
+                    })
+                  );
 
                   try {
                     if (currentSession) currentSession.sendToolResponse({ functionResponses });
@@ -587,6 +645,7 @@ async function startServer() {
       await new Promise((r) => setTimeout(r, delayMs));
       try {
         if (currentSession) {
+          activeLiveGeminiSessions.delete(currentSession);
           try { await currentSession.close(); } catch {}
           currentSession = undefined;
         }
@@ -595,6 +654,7 @@ async function startServer() {
           lastAnswerLength, lastGoogleSearchMode
         );
         currentSession = newSession;
+        activeLiveGeminiSessions.add(currentSession);
         hasEverConnected = true;
         isReconnecting = false;
         reconnectAttempts = 0;
@@ -724,6 +784,7 @@ async function startServer() {
           }
 
           currentSession = newSession;
+          activeLiveGeminiSessions.add(currentSession);
           hasEverConnected = true;
           isInitializingSession = false;
           isReconnecting = false;
@@ -787,8 +848,20 @@ async function startServer() {
           const userQuery = parsedData.text;
           console.log(`[Server] Forwarding voice text query to Gemini Live (session=${sessionId}): "${userQuery}"`);
           if (userQuery && typeof userQuery === "string" && userQuery.trim()) {
-            saveMessage("user", userQuery.trim()).catch((e) => console.error("[Server] Failed to save user text query:", e));
-            liveCircadianSessionService.recordLiveMessage("user", userQuery.trim());
+            const cleanQuery = userQuery.trim();
+            saveMessage("user", cleanQuery).catch((e) => console.error("[Server] Failed to save user text query:", e));
+            liveCircadianSessionService.recordLiveMessage("user", cleanQuery);
+            import("./src/services/unifiedMemoryService")
+              .then(({ unifiedMemoryService }) => {
+                unifiedMemoryService.recordCrossChannelTurn("live_voice", "Boss", cleanQuery);
+                unifiedMemoryService.observeAndExtractFacts("Boss DK", cleanQuery, "live_ui", true);
+              })
+              .catch(() => {});
+            import("./src/services/aiAdvancedLearningService")
+              .then(({ aiAdvancedLearningService }) =>
+                aiAdvancedLearningService.observeAndLearnBossCorrection(cleanQuery, undefined, "live_voice")
+              )
+              .catch(() => {});
 
             // Boss Mandate: Check if Boss explicitly typed 'new session' / 'naya session'
             if (liveCircadianSessionService.isExplicitNewSessionCommand(userQuery)) {
@@ -820,6 +893,7 @@ async function startServer() {
       freeFireGamingService.unregisterAndroidHelper(clientWs);
       if (authTimeout) clearTimeout(authTimeout);
       if (currentSession) {
+        activeLiveGeminiSessions.delete(currentSession);
         try { currentSession.close(); } catch {}
         currentSession = undefined;
       }
@@ -833,8 +907,9 @@ async function startServer() {
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`[Server] Friday Clean Architecture Server running on http://0.0.0.0:${PORT}`);
 
-    // ── Boot 24/7 Automated Executive Cron Daemon (Render Active) ───────────
+    // ── Boot 24/7 Automated Executive & Human Companion Daemons (Render Active) ──
     proactiveExecutiveService.startBackgroundExecutiveCronDaemon();
+    humanCompanionService.start();
 
     // ── Initialize Dedicated Telegram Memory Vault Bot (#3) ─────────────────
     telegramMemoryBotService.init().catch((err) => {

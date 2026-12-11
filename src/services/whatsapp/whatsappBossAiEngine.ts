@@ -3,7 +3,11 @@ import { QuotedMessageContext } from "./whatsappTypes";
 import { whatsappHistoryEngine } from "./whatsappHistoryEngine";
 import { fridayModeService, UNCENSORED_SAFETY_SETTINGS } from "../fridayModeService";
 import { geminiKeyPoolService } from "../geminiKeyPoolService";
-import { buildGeminiChatHistory } from "../../utils/geminiHistoryHelper";
+import {
+  buildGeminiChatHistory,
+  executeParallelGeminiFunctionCalls,
+  summarizeParallelToolResults,
+} from "../../utils/geminiHistoryHelper";
 
 export interface ActiveBossChatSession {
   chat: any;
@@ -185,11 +189,21 @@ export class WhatsAppBossAiEngine {
       }
     }
 
-    // Background Auto-Fact Observation (Mem0 / ChatGPT style)
+    // Background Auto-Fact Observation & Cross-Channel Sync
     const { unifiedMemoryService } = await import("../unifiedMemoryService");
     unifiedMemoryService.observeAndExtractFacts("Boss DK", messageText, "whatsapp", true);
+    unifiedMemoryService.recordCrossChannelTurn("whatsapp", "Boss", messageText);
 
     const recentBossMsgs = await whatsappHistoryEngine.getRecentBossContext(replyJid, 30);
+    import("../aiAdvancedLearningService")
+      .then(({ aiAdvancedLearningService }) =>
+        aiAdvancedLearningService.observeAndLearnBossCorrection(
+          messageText,
+          recentBossMsgs.find((m) => m.senderPhone === "bot")?.text || quotedMessage?.text,
+          "whatsapp"
+        )
+      )
+      .catch(() => {});
 
     // ── Truth Verification & Fact-Checker Engine Fast-Path ──
     const { truthVerificationCheckerEngine } = await import("../truthVerificationCheckerEngine");
@@ -1644,6 +1658,41 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
           required: ["songClue"]
         }
       },
+      {
+        name: "schedule_meeting",
+        description: "Schedule a meeting or calendar event for DK with automatic pre-meeting alert and sync across Live Voice, WhatsApp, and Telegram.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING", description: "Title or topic of the meeting" },
+            timeString: { type: "STRING", description: "Time of meeting e.g. '5:00 PM', 'kal subah 10 bje', 'in 1 hour'" },
+            durationMinutes: { type: "NUMBER", description: "Duration in minutes (default 30)" },
+            locationOrLink: { type: "STRING", description: "Optional Meet link or venue" }
+          },
+          required: ["title", "timeString"]
+        }
+      },
+      {
+        name: "get_upcoming_meetings",
+        description: "Check DK's upcoming scheduled meetings across Live Voice, WhatsApp, and Telegram.",
+        parameters: { type: "OBJECT", properties: {}, required: [] }
+      },
+      {
+        name: "get_reminders",
+        description: "Check DK's active/pending alarms and reminders scheduled across Live Voice, WhatsApp, and Telegram.",
+        parameters: { type: "OBJECT", properties: {}, required: [] }
+      },
+      {
+        name: "get_entity_dossier",
+        description: "Get a smart context dossier card for any person, friend, contact, or project combining relation, facts, meetings, and recent mentions.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            entityName: { type: "STRING", description: "Person or project name (e.g. 'Rahul', 'Mera-AI')" }
+          },
+          required: ["entityName"]
+        }
+      },
     ];
 
     const { fridayModeService } = await import("../fridayModeService");
@@ -1681,7 +1730,7 @@ Boss (DK) is chatting with you directly on WhatsApp.
 You have FULL AUTONOMOUS ACCESS to execute all tools:
 1. Search historical & recent WhatsApp messages using 'get_contact_conversation_history' or 'search_whatsapp_history'.
 2. Cross-platform bridging: Forward any text/photo/video/file between WhatsApp and Telegram using 'forward_to_telegram' and 'forward_from_telegram_to_whatsapp'.
-3. Send and schedule WhatsApp messages, manage contacts, set reminders, take notes, track expenses, fetch weather, news, search web, and answer technical, coding, personal, or life questions Boss asks.
+3. Send and schedule WhatsApp messages, manage contacts, set reminders, take notes, track expenses, fetch weather, news, fast grounded web search with citations ('search_web' first for live facts/prices/docs before opening heavy browser unless Boss asks to browse/screenshot a site), and answer technical, coding, personal, or life questions Boss asks.
 
 🚨 ABSOLUTE ZERO-HALLUCINATION & FACTUAL INTEGRITY LAW (CRITICAL):
 1. NEVER EVER fabricate, invent, or make up fake WhatsApp or Telegram messages, fake quotes, fake timestamps (e.g., '12:42 PM'), fake call logs, or fake notifications!
@@ -2454,8 +2503,8 @@ This format MUST be used:
         }
         if (toolName === "set_reminder") {
           const { toolsEngine } = await import("../toolsEngine");
-          const reminder = await toolsEngine.addReminder(args.title, args.timeString || "soon", args.durationMinutes || 0);
-          return { success: true, message: `Reminder set: "${reminder.title}" for ${reminder.timeString}` };
+          const reminder = await toolsEngine.addReminder(args.title, args.timeString || "soon", args.durationMinutes || 0, "whatsapp");
+          return { success: true, message: `Reminder set: "${reminder.title}" for ${reminder.timeString} (synced across Live UI, WhatsApp & Telegram)` };
         }
         if (toolName === "manage_girlfriend_mode") {
           const { whatsappBotService } = await import("../whatsappBotService");
@@ -2573,13 +2622,8 @@ This format MUST be used:
           return { success: res.success, message: res.message, trains: res.trains?.slice(0, 10) };
         }
         if (toolName === "search_web") {
-          try {
-            const { webCrawlerService } = await import("../webCrawlerService");
-            const res = await webCrawlerService.executeSearchGrounding(args.query);
-            return { answer: res.answer, sources: res.sources };
-          } catch {
-            return { query: args.query, message: "Searched web query for Boss." };
-          }
+          const { webCrawlerService } = await import("../webCrawlerService");
+          return await webCrawlerService.searchWebSafe(String(args.query || ""));
         }
         if (toolName === "remember_personal_fact") {
           const { memoryEngine } = await import("../memoryEngine");
@@ -3163,6 +3207,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
         const { cleanText } = machineUnlearningSentinel.scrubRoboticArtifacts(finalReply);
         cognitiveScaffoldingEngine.addMasteryPoints(2).catch(() => {});
         neurotransmitterEngine.updateEmotionalMomentum(messageText, cleanText);
+        unifiedMemoryService.recordCrossChannelTurn("whatsapp", "Friday", cleanText);
         chatGptMemoryEngine.learnFromMessageTurn("Boss DK", messageText, cleanText, "whatsapp").catch(() => {});
         return cleanText;
       }
@@ -3174,43 +3219,45 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
 
       let turns = 0;
       let lastToolResult: any = null;
+      let allTurnToolResults: Array<{ name: string; response: Record<string, any> }> = [];
       let didSendWhatsAppMessage = false;
 
       while (response.functionCalls && response.functionCalls.length > 0 && turns < 4) {
         turns++;
-        const call = response.functionCalls[0];
-        console.log(`[WhatsAppBossAI] Boss Tool Call: ${call.name} with args:`, call.args);
-        if (call.name === "send_whatsapp_message") {
-          didSendWhatsAppMessage = true;
-        }
-        const toolResult = await executeTool(call.name, call.args);
-        lastToolResult = toolResult;
+        const calls = response.functionCalls;
+        const executed = await executeParallelGeminiFunctionCalls(calls, async (call) => {
+          console.log(`[WhatsAppBossAI] Boss Tool Call (${calls.length} parallel): ${call.name} with args:`, call.args);
+          if (call.name === "send_whatsapp_message") {
+            didSendWhatsAppMessage = true;
+          }
+          return await executeTool(call.name, call.args);
+        });
+
+        allTurnToolResults = executed.results;
+        lastToolResult = executed.results[executed.results.length - 1]?.response || null;
 
         response = await chatInstance.sendMessage({
-          message: [
-            {
-              functionResponse: {
-                name: call.name,
-                response: toolResult,
-              },
-            },
-          ],
+          message: executed.parts,
         });
       }
 
       let replyText = response.text?.trim() || "";
 
-      // If an actionable tool was executed and Gemini returned a generic/lame acknowledgement (e.g. "isse yaad rakhunga", "theek hai"), override with the actual tool confirmation card
-      if (lastToolResult && (lastToolResult.message || lastToolResult.bossReply)) {
-        const toolMsg = lastToolResult.bossReply || lastToolResult.message;
+      // If an actionable tool was executed and Gemini returned a generic/lame acknowledgement (e.g. "isse yaad rakhunga", "theek hai"), override with the actual tool confirmation card(s)
+      const combinedToolMsg =
+        allTurnToolResults.length > 1
+          ? summarizeParallelToolResults(allTurnToolResults)
+          : lastToolResult?.bossReply || lastToolResult?.message;
+      if (combinedToolMsg) {
         const isGenericLameAcknowledgement =
           !replyText ||
           /^(?:(?:theek|thik|haan|ha|ji)?\s*(?:boss|bhai)?[\s,.]*)?(?:isse?\s*yaad\s*rakhung[ai]|yaad\s*rakhung[ai]|note\s*kar\s*liy[aa]|samajh\s*gay[ai]|ok|theek\s*hai|done)\.?$/i.test(replyText);
 
-        if (isGenericLameAcknowledgement && toolMsg) {
-          replyText = toolMsg.startsWith("✅") || toolMsg.startsWith("🌸") || toolMsg.startsWith("⚠️")
-            ? toolMsg
-            : `✅ ${toolMsg}`;
+        if (isGenericLameAcknowledgement) {
+          replyText =
+            combinedToolMsg.startsWith("✅") || combinedToolMsg.startsWith("🌸") || combinedToolMsg.startsWith("⚠️")
+              ? combinedToolMsg
+              : `✅ ${combinedToolMsg}`;
         }
       }
 
@@ -3284,6 +3331,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
         }
         cognitiveScaffoldingEngine.addMasteryPoints(2).catch(() => {});
         neurotransmitterEngine.updateEmotionalMomentum(messageText, cleanText);
+        unifiedMemoryService.recordCrossChannelTurn("whatsapp", "Friday", cleanText);
         chatGptMemoryEngine.learnFromMessageTurn("Boss DK", messageText, cleanText, "whatsapp").catch(() => {});
         return cleanText;
       }
@@ -3333,10 +3381,39 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
             (m.timestamp || 0) > existingSession.lastActive &&
             m.text.trim() !== messageText.trim()
         );
-        const phase1TurnMessage =
-          missedTurns.length > 0
-            ? `[RECENT CHAT TURNS SINCE LAST AI REPLY]:\n${missedTurns.map((m) => `• ${m.senderName}: "${m.text}"`).join("\n")}\n\n${promptTurnMessage}`
-            : promptTurnMessage;
+        const recentOtherChannelTurns = unifiedMemoryService
+          .getCrossChannelTimeline(12)
+          .filter((t) => t.channel !== "whatsapp" && t.timestamp > existingSession.lastActive);
+        const [{ calendarEventService }, { toolsEngine: tePhase1 }] = await Promise.all([
+          import("../calendarEventService"),
+          import("../toolsEngine"),
+        ]);
+        const [meetingsSnap, remindersSnap] = await Promise.all([
+          calendarEventService.getUpcomingMeetings().catch(() => ({ events: [] as any[] })),
+          tePhase1.getReminders().catch(() => [] as any[]),
+        ]);
+        const activeMeetingsList = (meetingsSnap as any)?.events || [];
+        const activeRemindersList = (remindersSnap as any[]).filter((r) => !r.isCompleted);
+
+        const syncBlocks: string[] = [];
+        if (missedTurns.length > 0) {
+          syncBlocks.push(`[RECENT CHAT TURNS SINCE LAST AI REPLY]:\n${missedTurns.map((m) => `• ${m.senderName}: "${m.text}"`).join("\n")}`);
+        }
+        if (recentOtherChannelTurns.length > 0) {
+          syncBlocks.push(
+            `[NEW LIVE VOICE / TELEGRAM ACTIVITY SINCE LAST WHATSAPP MESSAGE]:\n${recentOtherChannelTurns
+              .map((t) => `• [${t.channel === "live_voice" ? "LIVE VOICE" : "TELEGRAM"} | ${t.timeStr}] ${t.speaker}: "${t.text}"`)
+              .join("\n")}`
+          );
+        }
+        if (activeMeetingsList.length > 0 || activeRemindersList.length > 0) {
+          const schedLines = [
+            ...activeMeetingsList.map((m: any) => `• 📅 Meeting: "${m.title}" at ${m.timeString}`),
+            ...activeRemindersList.map((r: any) => `• ⏰ Alarm/Reminder: "${r.title}" at ${r.timeString}`),
+          ];
+          syncBlocks.push(`[CURRENT ACTIVE MEETINGS & ALARMS ACROSS ALL CHANNELS]:\n${schedLines.join("\n")}`);
+        }
+        const phase1TurnMessage = syncBlocks.length > 0 ? `${syncBlocks.join("\n\n")}\n\n${promptTurnMessage}` : promptTurnMessage;
 
         console.log(`[WhatsAppBossAI] ⚡ Reusing active continuous session (${existingSession.cycleId}) for Boss. Zero context amnesia across turns.`);
         const reply = await processChatTurn(existingSession.chat, phase1TurnMessage);
