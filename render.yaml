@@ -3,9 +3,11 @@ services:
     name: ai-live-agent
     env: node
     plan: free
-    buildCommand: npm install --include=dev && npm run build
+    buildCommand: npm install --include=dev && npm run build:backend
     startCommand: npm start
     envVars:
+      - key: BACKEND_ONLY
+        value: "true"
       - key: GEMINI_API_KEY
         sync: false
       - key: FIREBASE_PROJECT_ID
