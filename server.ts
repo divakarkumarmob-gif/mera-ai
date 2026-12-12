@@ -1,6 +1,7 @@
 import express from "express";
 import { createServer as createViteServer } from "vite";
 import * as path from "path";
+import * as fs from "fs";
 import http from "http";
 import { WebSocketServer } from "ws";
 import dotenv from "dotenv";
@@ -79,7 +80,18 @@ async function startServer() {
     next();
   });
 
-  app.use(cors());
+  const allowedOrigins = (process.env.CORS_ORIGIN || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  app.use(
+    cors({
+      origin: allowedOrigins.length > 0 ? allowedOrigins : true,
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "x-app-key-token"],
+      credentials: true,
+    })
+  );
 
   // ── Industrial-Grade Server Firewall & Attack Sentinel (DPI + Anti-Exploit) ──
   app.use(serverFirewallService.createMiddleware());
@@ -107,6 +119,7 @@ async function startServer() {
       reqPath.startsWith("/api/exotel/") ||
       reqPath.startsWith("/api/location/") ||
       reqPath === "/health" ||
+      reqPath === "/api/health" ||
       !reqPath.startsWith("/api/")
     ) {
       return next();
@@ -143,14 +156,16 @@ async function startServer() {
   app.use(createApiRouter({
     getBaileysEnabled: () => baileysEnabled, setBaileysEnabled: (v) => { baileysEnabled = v; }, getActiveConnectionsCount: () => connectedClients.size, }));
 
-  // ── Vite Dev Server / Production Static Serving ───────────────────────────
+  // ── Vite Dev Server / Production Static Serving / Backend-Only Mode ───────
+  const isBackendOnly = process.env.BACKEND_ONLY === "true";
   const distPath = path.resolve("dist");
+  const indexHtmlPath = path.resolve(distPath, "index.html");
   let vite: any;
-  if (!isProduction) {
+  if (!isProduction && !isBackendOnly) {
     vite = await createViteServer({
       server: { middlewareMode: true }, appType: "spa", });
     app.use(vite.middlewares);
-  } else {
+  } else if (!isBackendOnly && fs.existsSync(indexHtmlPath)) {
     // ── 1-Year cache for heavy 3D assets (FBX/GLB) — instant on repeat visits ──
     app.use((req, res, next) => {
       if (/\.(fbx|glb|gltf)$/i.test(req.path)) {
@@ -160,7 +175,24 @@ async function startServer() {
     });
     app.use(express.static(distPath, { index: false }));
     app.get("*", (_req, res) => {
-      res.sendFile(path.resolve(distPath, "index.html"));
+      res.sendFile(indexHtmlPath);
+    });
+  } else {
+    // Backend-only mode (e.g. Render backend + Vercel frontend)
+    app.get("/", (_req, res) => {
+      res.json({
+        ok: true,
+        service: "friday-backend",
+        mode: "backend-only",
+        health: "/health",
+      });
+    });
+    app.use((req, res) => {
+      res.status(404).json({
+        ok: false,
+        error: "NOT_FOUND",
+        message: `Endpoint not found: ${req.method} ${req.path}`,
+      });
     });
   }
 

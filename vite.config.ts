@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
 // Only packages that have NO JavaScript entry in their npm publish go here.
 // @capacitor-community/background-geolocation v1.2.26: ships only native Android/iOS code,
@@ -14,30 +14,39 @@ const BROKEN_NATIVE_ONLY_PACKAGES = [
   '@capacitor/preferences',
 ];
 
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
+export default defineConfig(({ mode }) => {
+  // Only expose the single backend URL to the client bundle (supports VITE_BACKEND_URL or BACKEND_URL on Vercel)
+  const env = loadEnv(mode, process.cwd(), '');
+  const backendUrl = (env.VITE_BACKEND_URL || env.BACKEND_URL || process.env.VITE_BACKEND_URL || process.env.BACKEND_URL || '').trim();
+
+  return {
+    plugins: [react(), tailwindcss()],
+    define: {
+      __VITE_BACKEND_URL__: JSON.stringify(backendUrl),
     },
-  },
-  optimizeDeps: {
-    exclude: ['motion', ...BROKEN_NATIVE_ONLY_PACKAGES],
-  },
-  build: {
-    sourcemap: false,
-    minify: 'esbuild',
-    cssMinify: true,
-    rollupOptions: {
-      external: BROKEN_NATIVE_ONLY_PACKAGES,
-      output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-three': ['three'],
-          'vendor-motion': ['motion'],
-          'vendor-icons': ['lucide-react'],
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, './src'),
+      },
+    },
+    optimizeDeps: {
+      exclude: ['motion', ...BROKEN_NATIVE_ONLY_PACKAGES],
+    },
+    build: {
+      sourcemap: false,
+      minify: 'esbuild',
+      cssMinify: true,
+      rollupOptions: {
+        external: BROKEN_NATIVE_ONLY_PACKAGES,
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-three': ['three'],
+            'vendor-motion': ['motion'],
+            'vendor-icons': ['lucide-react'],
+          },
         },
       },
     },
-  },
+  };
 });

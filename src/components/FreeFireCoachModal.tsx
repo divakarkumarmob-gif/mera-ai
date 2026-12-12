@@ -21,6 +21,7 @@ import {
   Heart,
   Flame,
 } from "lucide-react";
+import { getApiUrl } from "@/utils/api";
 
 interface FreeFireCoachModalProps {
   isOpen: boolean;
@@ -578,7 +579,7 @@ export const FreeFireCoachModal: React.FC<FreeFireCoachModalProps> = ({ isOpen, 
                       </p>
                     </div>
                     <a
-                      href="/api/gaming/freefire/helper/download"
+                      href={getApiUrl("/api/gaming/freefire/helper/download")}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-bold transition w-full text-center"

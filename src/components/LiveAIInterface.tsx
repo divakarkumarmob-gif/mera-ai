@@ -17,7 +17,7 @@ const ExotelTelephonyModal = lazy(() => import('./ExotelTelephonyModal').then((m
 const ModelTesterCapsule = lazy(() => import('./ModelTesterCapsule').then((m) => ({ default: m.ModelTesterCapsule })));
 const LearningCapsule = lazy(() => import('./LearningCapsule').then((m) => ({ default: m.LearningCapsule })));
 import { Gamepad2, PhoneCall, FlaskConical } from 'lucide-react';
-import { getWsUrl, getApiUrl } from '@/utils/api';
+import { getWsUrl, getApiUrl, resolveMediaUrl } from '@/utils/api';
 import { wakeWordManager } from '@/utils/wakeWord';
 import { getAppToken, clearAppSession } from '@/utils/appSecurityClient';
 import { screenWakeLock } from '@/utils/screenWakeLock';
@@ -714,7 +714,7 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
         });
 
         stopMusicPlayback();
-        const directUrl = song.audioUrl || '';
+        const directUrl = resolveMediaUrl(song.audioUrl || '', getAppToken());
 
         // If YouTube song, start silent Web Audio keepalive so Android WebView / iOS Safari keeps background thread alive
         if (song.isYouTube || song.videoId) {
@@ -3105,7 +3105,7 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
                                             stopMusicPlayback();
                                             const audio = new Audio();
                                             audio.crossOrigin = 'anonymous';
-                                            audio.src = identifiedSong.previewUrl;
+                                            audio.src = resolveMediaUrl(identifiedSong.previewUrl, getAppToken());
                                             audio.volume = 0.85;
                                             audio.onended = () => setNowPlayingMusic(prev => prev ? { ...prev, isPlaying: false } : null);
                                             audio.onerror = () => setNowPlayingMusic(prev => prev ? { ...prev, hasError: true, isPlaying: false, errorMessage: 'Preview audio error' } : null);

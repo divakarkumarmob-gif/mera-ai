@@ -8,6 +8,8 @@ interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
 
+declare const __VITE_BACKEND_URL__: string | undefined;
+
 declare module '@capacitor/preferences' {
   export const Preferences: {
     get(options: { key: string }): Promise<{ value: string | null }>;
