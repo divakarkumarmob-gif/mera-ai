@@ -108,4 +108,45 @@ describe("accurateTimeService", () => {
     expect(isValidIanaTimeZone("Invalid/FakeZone")).toBe(false);
     expect(isValidIanaTimeZone("")).toBe(false);
   });
+
+  it("keeps reminders and meetings aligned with synced internet time when PC clock is wrong", async () => {
+    // PC clock is 8 months ahead (Dec 12, 2026), while real internet UTC is Apr 12, 2026 14:00 GMT (19:30 IST)
+    let fakeSystemNow = Date.parse("2026-12-12T13:50:00Z");
+    vi.spyOn(Date, "now").mockImplementation(() => fakeSystemNow);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.com")) {
+        return new Response(null, {
+          status: 200,
+          headers: { date: "Sun, 12 Apr 2026 14:00:00 GMT" },
+        });
+      }
+      throw new Error("Offline");
+    }) as any;
+
+    const { toolsEngine } = await import("../src/services/toolsEngine");
+    const { calendarEventService } = await import("../src/services/calendarEventService");
+
+    // 1. Schedule a reminder for 8:00 PM IST (30 mins from real 19:30 IST)
+    const reminder = await toolsEngine.addReminder("Test Synced Reminder", "8:00 PM");
+    const expectedDueUtc = Date.parse("2026-04-12T14:30:00Z"); // 20:00 IST on Apr 12, 2026
+    expect(Math.abs(reminder.dueTimestamp - expectedDueUtc)).toBeLessThan(2000);
+
+    // 2. Must NOT trigger right now even though PC clock says Dec 12
+    const dueNow = await toolsEngine.getDueReminders();
+    expect(dueNow.some((r) => r.id === reminder.id)).toBe(false);
+
+    // 3. Advance wall clock by 31 minutes -> must trigger now!
+    fakeSystemNow += 31 * 60 * 1000;
+    const dueAfter31m = await toolsEngine.getDueReminders();
+    expect(dueAfter31m.some((r) => r.id === reminder.id)).toBe(true);
+    await toolsEngine.markReminderCompleted(reminder.id);
+
+    // 4. Schedule a meeting for "kal subah 10 bje" -> Apr 13, 2026 10:00 IST (04:30 UTC)
+    const meetingRes = await calendarEventService.scheduleMeeting("Synced Standup", "kal subah 10 bje");
+    const expectedMeetingUtc = Date.parse("2026-04-13T04:30:00Z");
+    expect(Math.abs(meetingRes.event.eventTimestamp - expectedMeetingUtc)).toBeLessThan(2000);
+    await calendarEventService.cancelMeeting(meetingRes.event.id);
+  });
 });

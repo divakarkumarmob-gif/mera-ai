@@ -10,6 +10,7 @@
 import { geminiKeyPoolService } from "./geminiKeyPoolService";
 import { db } from "./firebaseAdmin";
 import { contactsService } from "./contactsService";
+import { accurateTimeService } from "./accurateTimeService";
 
 export interface UnrepliedMessageAlert {
   senderName: string;
@@ -388,7 +389,7 @@ Otherwise return {"hasEvent": false}`;
    * Generates a dynamic AI Chief-of-Staff Morning Briefing synthesized with Gemini.
    */
   public async generateChiefOfStaffMorningBriefing(): Promise<string> {
-    const todayStr = new Date().toLocaleDateString("en-IN", {
+    const todayStr = accurateTimeService.now().toLocaleDateString("en-IN", {
       timeZone: "Asia/Kolkata",
       weekday: "long",
       day: "numeric",
@@ -432,7 +433,58 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
   private cronIntervalTimer: any = null;
   private lastBriefingDateStr: string = "";
   private lastNightlyCleanupDateStr: string = "";
-  private lastUnansweredAlertTs: number = Date.now();
+  private lastUnansweredAlertTs: number = 0;
+  private isStateHydrated: boolean = false;
+  private stateHydratePromise: Promise<void> | null = null;
+
+  private async ensureStateHydrated(): Promise<void> {
+    if (this.isStateHydrated) return;
+    if (this.stateHydratePromise) return this.stateHydratePromise;
+
+    this.stateHydratePromise = (async () => {
+      try {
+        const snap = await db.collection("systemState").doc("proactiveExecutive").get();
+        if (snap.exists) {
+          const d = snap.data() || {};
+          if (typeof d.lastBriefingDateStr === "string") this.lastBriefingDateStr = d.lastBriefingDateStr;
+          if (typeof d.lastNightlyCleanupDateStr === "string") this.lastNightlyCleanupDateStr = d.lastNightlyCleanupDateStr;
+          if (typeof d.lastUnansweredAlertTs === "number") this.lastUnansweredAlertTs = d.lastUnansweredAlertTs;
+        }
+        if (this.lastUnansweredAlertTs === 0) {
+          this.lastUnansweredAlertTs = accurateTimeService.now().getTime();
+        }
+        this.isStateHydrated = true;
+      } catch {
+        this.isStateHydrated = true;
+      } finally {
+        this.stateHydratePromise = null;
+      }
+    })();
+
+    return this.stateHydratePromise;
+  }
+
+  private async persistDaemonState(): Promise<void> {
+    try {
+      await db.collection("systemState").doc("proactiveExecutive").set(
+        {
+          lastBriefingDateStr: this.lastBriefingDateStr,
+          lastNightlyCleanupDateStr: this.lastNightlyCleanupDateStr,
+          lastUnansweredAlertTs: this.lastUnansweredAlertTs,
+          updatedAt: accurateTimeService.now().getTime(),
+        },
+        { merge: true }
+      );
+    } catch {}
+  }
+
+  public resetDaemonStateForTest(): void {
+    this.lastBriefingDateStr = "";
+    this.lastNightlyCleanupDateStr = "";
+    this.lastUnansweredAlertTs = 0;
+    this.isStateHydrated = false;
+    this.stateHydratePromise = null;
+  }
 
   public startBackgroundExecutiveCronDaemon(): void {
     if (this.cronIntervalTimer) return;
@@ -454,16 +506,19 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
     }, 15000);
   }
 
-  public async cronTick(now: Date = new Date()): Promise<void> {
+  public async cronTick(now: Date = accurateTimeService.now()): Promise<void> {
+    await this.ensureStateHydrated();
     // Use IST timezone (Asia/Kolkata)
     const istTimeStr = now.toLocaleTimeString("en-US", { timeZone: "Asia/Kolkata", hour12: false });
     const istDateStr = now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // YYYY-MM-DD
     const hour = parseInt(istTimeStr.split(":")[0], 10);
     const minute = parseInt(istTimeStr.split(":")[1], 10);
+    let stateChanged = false;
 
-    // 1. Morning Briefing Push: 8:00 AM to 8:15 AM IST
-    if (hour === 8 && minute <= 15 && this.lastBriefingDateStr !== istDateStr) {
+    // 1. Morning Briefing Push: 8:00 AM to 8:20 AM IST (persisted so restarts never duplicate)
+    if (hour === 8 && minute <= 20 && this.lastBriefingDateStr !== istDateStr) {
       this.lastBriefingDateStr = istDateStr;
+      stateChanged = true;
       console.log(`[ProactiveExecutive] ☀️ Triggering automated morning briefing for ${istDateStr}...`);
       const briefingText = await this.generateChiefOfStaffMorningBriefing();
 
@@ -474,6 +529,7 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
     // 1b. Nightly Memory Consolidation & Duplicate Auto-Cleanup: 03:05 AM to 03:20 AM IST
     if (hour === 3 && minute >= 5 && minute <= 20 && this.lastNightlyCleanupDateStr !== istDateStr) {
       this.lastNightlyCleanupDateStr = istDateStr;
+      stateChanged = true;
       try {
         const { unifiedMemoryService } = await import("./unifiedMemoryService");
         await unifiedMemoryService.runNightlyConsolidation();
@@ -487,11 +543,16 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
     if (hour >= 9 && hour <= 22 && nowTs - this.lastUnansweredAlertTs > 60 * 60 * 1000) {
       // Stamp cooldown before querying so zero-result checks and slow runs never re-poll every 60s
       this.lastUnansweredAlertTs = nowTs;
+      stateChanged = true;
       const res = await this.checkPendingUnansweredMessages(3);
       if (res.count > 0) {
         console.log(`[ProactiveExecutive] 📬 Unanswered messages detected (${res.count} pending). Sending sentinel alert...`);
         await this.broadcastToBoss(`⚠️ *Unanswered Messages Reminder:*\n\n${res.formattedSummary}`);
       }
+    }
+
+    if (stateChanged) {
+      await this.persistDaemonState();
     }
   }
 

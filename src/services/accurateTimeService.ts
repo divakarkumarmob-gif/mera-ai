@@ -64,6 +64,7 @@ const CITY_TIMEZONE_ALIASES: Record<string, { timeZone: string; label: string }>
 };
 
 const SYNC_INTERVAL_MS = 15 * 60 * 1000; // Re-sync every 15 minutes
+const FAILURE_RETRY_COOLDOWN_MS = 60 * 1000; // Avoid hammering network if offline
 const SYNC_TIMEOUT_MS = 2500;
 
 export function isValidIanaTimeZone(tz: string): boolean {
@@ -80,6 +81,7 @@ class AccurateTimeService {
   private clockOffsetMs = 0;
   private isSynced = false;
   private lastSyncedAt = 0;
+  private lastSyncAttemptAt = 0;
   private lastSource = "system_clock";
   private inFlightSync: Promise<boolean> | null = null;
   private refreshTimer: NodeJS.Timeout | null = null;
@@ -115,6 +117,7 @@ class AccurateTimeService {
     this.clockOffsetMs = 0;
     this.isSynced = false;
     this.lastSyncedAt = 0;
+    this.lastSyncAttemptAt = 0;
     this.lastSource = "system_clock";
     this.inFlightSync = null;
   }
@@ -131,8 +134,10 @@ class AccurateTimeService {
    * Never throws; falls back safely to previous offset / local system clock if offline.
    */
   public async ensureSyncedNow(force = false): Promise<Date> {
-    const isStale = !this.isSynced || Date.now() - this.lastSyncedAt > SYNC_INTERVAL_MS;
-    if (force || isStale) {
+    const nowWall = Date.now();
+    const isStale = !this.isSynced || nowWall - this.lastSyncedAt > SYNC_INTERVAL_MS;
+    const inFailureCooldown = !this.isSynced && this.lastSyncAttemptAt > 0 && nowWall - this.lastSyncAttemptAt < FAILURE_RETRY_COOLDOWN_MS;
+    if (force || (isStale && !inFailureCooldown)) {
       await this.syncNow();
     }
     return this.now();
@@ -146,6 +151,7 @@ class AccurateTimeService {
     if (this.inFlightSync) return this.inFlightSync;
 
     this.inFlightSync = (async () => {
+      this.lastSyncAttemptAt = Date.now();
       try {
         const probes: Array<() => Promise<{ epochMs: number; source: string } | null>> = [
           () => this.probeHttpDateHeader("https://www.google.com", "google_http_date"),

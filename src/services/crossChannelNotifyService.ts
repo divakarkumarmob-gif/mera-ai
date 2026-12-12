@@ -1,3 +1,5 @@
+import { accurateTimeService } from "./accurateTimeService";
+
 export const IST_OFFSET_MS = 330 * 60 * 1000;
 
 export function formatIstTime(timestamp: number): string {
@@ -28,7 +30,7 @@ export function parseIstNaturalTime(
   timeString: string,
   options: { durationMinutes?: number; defaultFallbackMinutes?: number; now?: number } = {}
 ): number {
-  const now = options.now ?? Date.now();
+  const now = options.now ?? accurateTimeService.now().getTime();
   const durationMinutes = options.durationMinutes ?? 0;
   const fallbackMs = (options.defaultFallbackMinutes ?? 60) * 60 * 1000;
 

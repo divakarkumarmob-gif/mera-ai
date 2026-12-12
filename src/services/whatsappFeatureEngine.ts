@@ -17,6 +17,7 @@ import crypto from "crypto";
 import { GoogleGenAI } from "@google/genai";
 import { db } from "./firebaseAdmin";
 import { contactsService } from "./contactsService";
+import { accurateTimeService } from "./accurateTimeService";
 
 export interface ScheduledMessageDoc {
   id: string;
@@ -260,7 +261,7 @@ OUTPUT RULES:
     if (phone.length === 10) phone = `91${phone}`;
 
     // Parse time offset / target time (e.g. "10 mins", "2 hours", "subah 9 baje")
-    const now = Date.now();
+    const now = (await accurateTimeService.ensureSyncedNow()).getTime();
     let scheduledTs = now + 10 * 60 * 1000; // default 10 mins
 
     const minMatch = timeInstruction.match(/(\d+)\s*(?:min|minute|m)/i);
@@ -313,7 +314,7 @@ OUTPUT RULES:
       await this.ensureScheduledHydrated();
       if (this.inMemoryScheduled.size === 0) return 0;
 
-      const now = Date.now();
+      const now = accurateTimeService.now().getTime();
       let count = 0;
 
       for (const [id, item] of this.inMemoryScheduled.entries()) {
@@ -1996,9 +1997,9 @@ State politely that this specific detail is not recorded yet in the vault.`;
    */
   public generateLiveVoiceCallCard(callerName: string, isOwner = false): string {
     const durationMinutes = isOwner ? 30 : 20;
-    const now = Date.now();
+    const now = accurateTimeService.now().getTime();
     const expiresAt = now + durationMinutes * 60 * 1000;
-    const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const callId = `call_${now}_${Math.random().toString(36).slice(2, 8)}`;
 
     const session: LiveCallSession = {
       callId,
@@ -2054,7 +2055,7 @@ State politely that this specific detail is not recorded yet in the vault.`;
       return { valid: false, message: "⚠️ Ye Call Link invalid hai ya expire ho chuka hai. WhatsApp par 'call me' ya '@call' likh kar naya link lein!" };
     }
 
-    const now = Date.now();
+    const now = (await accurateTimeService.ensureSyncedNow()).getTime();
     if (now > session.expiresAt) {
       this.activeCallSessions.delete(callId);
       return {

@@ -1,5 +1,7 @@
 import { sendWhatsAppUnified } from "./whatsappService";
 import { dailyUpdateService, todayIST } from "./dailyUpdateService";
+import { accurateTimeService } from "./accurateTimeService";
+import { db } from "./firebaseAdmin";
 
 // ---------------------------------------------------------------------------
 // Daily-update reminder scheduler.
@@ -14,6 +16,18 @@ const DEFAULT_POLL_INTERVAL_MS = 2 * 60 * 60 * 1000; // 2 hours
 class DailyUpdateReminderScheduler {
   private intervalHandle: NodeJS.Timeout | null = null;
   private lastPingTimestamp: number = 0;
+  private isStateHydrated: boolean = false;
+
+  private async ensureStateHydrated(): Promise<void> {
+    if (this.isStateHydrated) return;
+    try {
+      const snap = await db.collection("systemState").doc("dailyUpdateReminder").get();
+      if (snap.exists && typeof snap.data()?.lastPingTimestamp === "number") {
+        this.lastPingTimestamp = snap.data()!.lastPingTimestamp;
+      }
+    } catch {}
+    this.isStateHydrated = true;
+  }
 
   public start(intervalMs = DEFAULT_POLL_INTERVAL_MS) {
     if (this.intervalHandle) return;
@@ -38,6 +52,7 @@ class DailyUpdateReminderScheduler {
 
   public async checkAndPing(force: boolean = false): Promise<{ success: boolean; message: string }> {
     try {
+      await this.ensureStateHydrated();
       // 1. Check if DK has already logged today's update
       const hasUpdate = await dailyUpdateService.hasTodayUpdate();
       if (hasUpdate && !force) {
@@ -48,7 +63,8 @@ class DailyUpdateReminderScheduler {
       }
 
       // 2. Quiet hours check: 11 PM to 8 AM IST (skip unless forced)
-      const istHours = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" })).getHours();
+      const accurateNow = await accurateTimeService.ensureSyncedNow();
+      const istHours = new Date(accurateNow.toLocaleString("en-US", { timeZone: "Asia/Kolkata" })).getHours();
       if (!force && (istHours >= 23 || istHours < 8)) {
         console.log(`[DailyUpdateReminder] Quiet hours active (${istHours}:00 IST). Skipping reminder ping.`);
         return {
@@ -58,7 +74,7 @@ class DailyUpdateReminderScheduler {
       }
 
       // 3. Minimum cooldown check (at least 45 minutes between pings unless forced)
-      const now = Date.now();
+      const now = accurateNow.getTime();
       if (!force && now - this.lastPingTimestamp < 45 * 60 * 1000) {
         return {
           success: false,
@@ -80,6 +96,7 @@ class DailyUpdateReminderScheduler {
 
       if (sendRes.success) {
         this.lastPingTimestamp = now;
+        db.collection("systemState").doc("dailyUpdateReminder").set({ lastPingTimestamp: now }, { merge: true }).catch(() => {});
         console.log(`[DailyUpdateReminder] Sent reminder for ${todayIST()} via ${sendRes.via || "WhatsApp"}.`);
         return {
           success: true,

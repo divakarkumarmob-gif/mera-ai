@@ -5,6 +5,7 @@ import { voicePersonaService } from "./voicePersonaService";
 import { smartHomeService } from "./smartHomeService";
 import { focusModeService } from "./focusModeService";
 import { formatIstTime, notifyBossOnWhatsAppAndTelegram, parseIstNaturalTime } from "./crossChannelNotifyService";
+import { accurateTimeService } from "./accurateTimeService";
 
 export interface ReminderItem {
   id: string;
@@ -115,7 +116,8 @@ class ToolsEngine {
     durationMinutes = 0,
     sourceChannel?: "live_voice" | "whatsapp" | "telegram"
   ): Promise<ReminderItem> {
-    const now = Date.now();
+    const syncedDate = await accurateTimeService.ensureSyncedNow();
+    const now = syncedDate.getTime();
     const due = this.parseTimeStringToTimestamp(timeString, durationMinutes, now);
     const rawTime = (timeString || "").trim();
     const displayTime =
@@ -164,7 +166,7 @@ class ToolsEngine {
 
 
   public async addNote(title: string, content: string): Promise<NoteItem> {
-    const now = Date.now();
+    const now = accurateTimeService.now().getTime();
     const id = "not_" + Math.random().toString(36).substring(2, 9);
     const item: NoteItem = {
       id,
@@ -188,7 +190,7 @@ class ToolsEngine {
   }
 
   /** Reminders whose due time has passed and haven't fired yet (RAM cache first, zero redundant Firestore reads). */
-  public async getDueReminders(now = Date.now()): Promise<ReminderItem[]> {
+  public async getDueReminders(now = accurateTimeService.now().getTime()): Promise<ReminderItem[]> {
     await this.ensureRemindersHydrated();
     return Array.from(this.inMemoryReminders.values()).filter(
       (r) => !r.isCompleted && r.dueTimestamp <= now

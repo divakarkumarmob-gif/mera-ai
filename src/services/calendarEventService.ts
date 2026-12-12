@@ -1,6 +1,7 @@
 import { db } from "./firebaseAdmin";
 import { toolsEngine } from "./toolsEngine";
 import { formatIstTime, notifyBossOnWhatsAppAndTelegram, parseIstNaturalTime } from "./crossChannelNotifyService";
+import { accurateTimeService } from "./accurateTimeService";
 
 export interface CalendarEventItem {
   id: string;
@@ -26,8 +27,8 @@ class CalendarEventService {
   /**
    * Intelligently parses conversational or structured time strings into a valid future IST timestamp.
    */
-  private parseTimeStringToTimestamp(timeStr: string): number {
-    return parseIstNaturalTime(timeStr, { defaultFallbackMinutes: 120 });
+  private parseTimeStringToTimestamp(timeStr: string, now = accurateTimeService.now().getTime()): number {
+    return parseIstNaturalTime(timeStr, { defaultFallbackMinutes: 120, now });
   }
 
   private async ensureEventsHydrated(): Promise<void> {
@@ -66,13 +67,14 @@ class CalendarEventService {
     locationOrLink?: string,
     sourceChannel?: "live_voice" | "whatsapp" | "telegram"
   ): Promise<{ success: boolean; event: CalendarEventItem; message: string }> {
-    const now = Date.now();
+    const syncedDate = await accurateTimeService.ensureSyncedNow();
+    const now = syncedDate.getTime();
     const id = "evt_" + Math.random().toString(36).substring(2, 9);
     const cleanTitle = (title || "Meeting").trim();
     const rawTime = (timeString || "Soon").trim();
 
     // Intelligently parse event timestamp in IST
-    const eventTimestamp = this.parseTimeStringToTimestamp(rawTime);
+    const eventTimestamp = this.parseTimeStringToTimestamp(rawTime, now);
     const cleanTime = rawTime.toLowerCase() === "soon" ? formatIstTime(eventTimestamp) : rawTime;
     const diffMinutes = Math.max(1, Math.round((eventTimestamp - now) / 60000));
 

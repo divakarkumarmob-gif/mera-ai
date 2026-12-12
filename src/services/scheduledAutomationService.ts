@@ -15,6 +15,7 @@ import { weatherService } from "./weatherService";
 import { newsService } from "./newsService";
 import { contactsService } from "./contactsService";
 import { sendWhatsAppUnified } from "./whatsappService";
+import { accurateTimeService } from "./accurateTimeService";
 
 export interface ScheduledTask {
   id: string;
@@ -42,9 +43,15 @@ class ScheduledAutomationService {
   private intervalHandle: NodeJS.Timeout | null = null;
   private isChecking = false;
   private isInitialized = false;
+  private initPromise: Promise<void>;
 
   constructor() {
-    this.init();
+    this.initPromise = this.init();
+  }
+
+  public async ensureInitialized(): Promise<void> {
+    if (this.isInitialized) return;
+    await this.initPromise;
   }
 
   private async init(): Promise<void> {
@@ -173,22 +180,23 @@ class ScheduledAutomationService {
       }
     }
 
-    const id = `cron_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const task: ScheduledTask = {
-      id,
-      type: "recurring_cron",
-      title: opts.title || `${parsedTime.formatted} ${opts.actionType.replace("_", " ")}`,
-      targetHour: parsedTime.hour,
-      targetMinute: parsedTime.minute,
-      timeString: parsedTime.formatted,
-      frequency: (opts.frequency || "daily").toLowerCase(),
-      actionType: opts.actionType,
-      city: opts.city || "Patna",
-      messageBody: opts.messageBody,
-      status: "active",
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
+      const syncedNow = (await accurateTimeService.ensureSyncedNow()).getTime();
+      const id = `cron_${syncedNow}_${Math.random().toString(36).substring(2, 6)}`;
+      const task: ScheduledTask = {
+        id,
+        type: "recurring_cron",
+        title: opts.title || `${parsedTime.formatted} ${opts.actionType.replace("_", " ")}`,
+        targetHour: parsedTime.hour,
+        targetMinute: parsedTime.minute,
+        timeString: parsedTime.formatted,
+        frequency: (opts.frequency || "daily").toLowerCase(),
+        actionType: opts.actionType,
+        city: opts.city || "Patna",
+        messageBody: opts.messageBody,
+        status: "active",
+        createdAt: syncedNow,
+        updatedAt: syncedNow,
+      };
 
     try {
       await automationsCol().doc(id).set(task);
@@ -229,7 +237,8 @@ class ScheduledAutomationService {
       };
     }
 
-    const id = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const syncedNow = (await accurateTimeService.ensureSyncedNow()).getTime();
+    const id = `msg_${syncedNow}_${Math.random().toString(36).substring(2, 6)}`;
     const task: ScheduledTask = {
       id,
       type: opts.frequency && opts.frequency !== "once" ? "recurring_cron" : "one_time_message",
@@ -243,8 +252,8 @@ class ScheduledAutomationService {
       targetPhone: resolvedPhone,
       messageBody: opts.messageBody,
       status: "active",
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: syncedNow,
+      updatedAt: syncedNow,
     };
 
     try {
@@ -264,6 +273,7 @@ class ScheduledAutomationService {
    * Lists all active scheduled tasks and contact messages.
    */
   public async listAutomations(): Promise<ScheduledTask[]> {
+    await this.ensureInitialized();
     return Array.from(this.inMemoryTasks.values()).filter((t) => t.status === "active");
   }
 
@@ -271,6 +281,7 @@ class ScheduledAutomationService {
    * Cancels/deletes a scheduled automation by ID or query.
    */
   public async cancelAutomation(idOrQuery: string): Promise<{ success: boolean; message: string }> {
+    await this.ensureInitialized();
     const q = idOrQuery.toLowerCase().trim();
     for (const [id, task] of this.inMemoryTasks.entries()) {
       if (id === q || task.title.toLowerCase().includes(q) || task.targetContactName?.toLowerCase().includes(q)) {
@@ -285,35 +296,50 @@ class ScheduledAutomationService {
   }
 
   /**
-   * Background Checker: Evaluates active tasks every 30s against current IST clock.
+   * Background Checker: Evaluates active tasks every 30s against current IST clock,
+   * including a 30-minute catch-up window in case the server restarted/redeployed at the target minute.
    */
-  private async checkDueAutomations(): Promise<void> {
+  public async checkDueAutomations(overrideNow?: Date): Promise<void> {
     if (this.isChecking) return;
     this.isChecking = true;
 
     try {
-      const now = new Date();
+      await this.ensureInitialized();
+      const now = overrideNow ?? (await accurateTimeService.ensureSyncedNow());
       const istString = now.toLocaleString("en-US", { timeZone: "Asia/Kolkata", hour12: false });
       const istDate = new Date(istString);
       const currentHour = istDate.getHours();
       const currentMinute = istDate.getMinutes();
+      const nowMinutes = currentHour * 60 + currentMinute;
       const todayDateStr = now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // "YYYY-MM-DD"
       const dayName = now.toLocaleDateString("en-US", { timeZone: "Asia/Kolkata", weekday: "long" }).toLowerCase();
 
       for (const task of Array.from(this.inMemoryTasks.values())) {
         if (task.status !== "active") continue;
+        if (task.lastRunDate === todayDateStr) continue;
+        if (!this.matchesFrequency(task.frequency, dayName)) continue;
 
-        // Check time match (Hour & Minute)
-        if (task.targetHour === currentHour && task.targetMinute === currentMinute) {
-          // Check if already ran today
-          if (task.lastRunDate === todayDateStr) continue;
+        const targetMinutes = task.targetHour * 60 + task.targetMinute;
+        const minutesSinceTarget = nowMinutes - targetMinutes;
+        const isExactMinute = minutesSinceTarget === 0;
+        const isWithinCatchupWindow = minutesSinceTarget > 0 && minutesSinceTarget <= 30;
 
-          // Check frequency match
-          if (!this.matchesFrequency(task.frequency, dayName)) continue;
+        if (!isExactMinute && !isWithinCatchupWindow) continue;
 
-          console.log(`[ScheduledAutomationService] Executing automation: "${task.title}" (Type: ${task.actionType})`);
-          await this.executeTask(task, todayDateStr);
+        // Prevent newly created tasks (created AFTER today's target minute) from falsely catching up today
+        const hh = String(task.targetHour).padStart(2, "0");
+        const mm = String(task.targetMinute).padStart(2, "0");
+        const scheduledTodayEpoch = Date.parse(`${todayDateStr}T${hh}:${mm}:00+05:30`);
+        if (isWithinCatchupWindow && Number.isFinite(scheduledTodayEpoch) && task.createdAt > scheduledTodayEpoch + 60_000) {
+          continue;
         }
+
+        // Guard in-memory immediately before async dispatch so overlapping runs cannot double-fire
+        task.lastRunDate = todayDateStr;
+        console.log(
+          `[ScheduledAutomationService] Executing automation${isWithinCatchupWindow ? " (redeploy catch-up)" : ""}: "${task.title}" (Type: ${task.actionType})`
+        );
+        await this.executeTask(task, todayDateStr);
       }
     } catch (err) {
       console.error("[ScheduledAutomationService] Error during poll execution:", err);

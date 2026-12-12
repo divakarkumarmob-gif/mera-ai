@@ -67,14 +67,25 @@ export async function useFirestoreAuthState() {
 
   // Debounced creds persistence (avoids saving 5 times in 1 second during handshake)
   let saveCredsTimer: NodeJS.Timeout | null = null;
+  let credsDirty = false;
+  const flushCredsNow = async () => {
+    if (saveCredsTimer) {
+      clearTimeout(saveCredsTimer);
+      saveCredsTimer = null;
+    }
+    if (!credsDirty) return;
+    credsDirty = false;
+    try {
+      await credsDoc().set({ json: serialize(creds), updated_at: Date.now() });
+    } catch (e) {
+      console.error("[WhatsAppAuth] Failed to save creds to Firestore:", e);
+    }
+  };
   const saveCreds = async () => {
+    credsDirty = true;
     if (saveCredsTimer) clearTimeout(saveCredsTimer);
-    saveCredsTimer = setTimeout(async () => {
-      try {
-        await credsDoc().set({ json: serialize(creds), updated_at: Date.now() });
-      } catch (e) {
-        console.error("[WhatsAppAuth] Failed to save creds to Firestore:", e);
-      }
+    saveCredsTimer = setTimeout(() => {
+      flushCredsNow().catch(() => {});
     }, 1500);
   };
 
@@ -126,10 +137,20 @@ export async function useFirestoreAuthState() {
     }
   };
 
-  // Flush on graceful process exit
+  const flushAll = async () => {
+    await Promise.allSettled([flushCredsNow(), flushPendingKeyWrites()]);
+  };
+
+  // Flush on graceful process exit or container SIGTERM/SIGINT (Render/Docker redeploy)
   if (typeof process !== "undefined") {
     process.once("beforeExit", () => {
-      flushPendingKeyWrites().catch(() => {});
+      flushAll().catch(() => {});
+    });
+    process.once("SIGTERM", () => {
+      flushAll().catch(() => {});
+    });
+    process.once("SIGINT", () => {
+      flushAll().catch(() => {});
     });
   }
 
@@ -205,6 +226,7 @@ export async function useFirestoreAuthState() {
     clearAuth: async () => {
       try {
         if (saveCredsTimer) clearTimeout(saveCredsTimer);
+        credsDirty = false;
         if (batchFlushTimer) clearTimeout(batchFlushTimer);
         pendingKeyWrites.clear();
         inMemoryKeyCache.clear();

@@ -1,5 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { IST_OFFSET_MS, notifyBossOnWhatsAppAndTelegram } from "./crossChannelNotifyService";
+import { accurateTimeService } from "./accurateTimeService";
+import { db } from "./firebaseAdmin";
 
 export type CompanionTheme =
   | "weather_care"
@@ -80,6 +82,22 @@ class HumanCompanionService {
   private sentTodayCount = 0;
   private lastTheme: CompanionTheme | null = null;
   private memoryCursor = 0;
+  private isStateHydrated = false;
+
+  private async ensureStateHydrated(): Promise<void> {
+    if (this.isStateHydrated) return;
+    try {
+      const snap = await db.collection("systemState").doc("humanCompanion").get();
+      if (snap.exists) {
+        const d = snap.data() || {};
+        if (typeof d.sentTodayDate === "string") this.sentTodayDate = d.sentTodayDate;
+        if (typeof d.sentTodayCount === "number") this.sentTodayCount = d.sentTodayCount;
+        if (typeof d.lastCheckInAt === "number") this.lastCheckInAt = d.lastCheckInAt;
+        if (typeof d.lastTheme === "string") this.lastTheme = d.lastTheme as CompanionTheme;
+      }
+    } catch {}
+    this.isStateHydrated = true;
+  }
 
   public start(): void {
     if (this.intervalHandle) return;
@@ -104,7 +122,7 @@ class HumanCompanionService {
     }
   }
 
-  public async tick(nowMs = Date.now()): Promise<CompanionCheckInResult> {
+  public async tick(nowMs = accurateTimeService.now().getTime()): Promise<CompanionCheckInResult> {
     if (this.isTicking) return { dispatched: false, reason: "already_ticking" };
     this.isTicking = true;
     try {
@@ -117,7 +135,8 @@ class HumanCompanionService {
   public async triggerCompanionCheckIn(
     options: { force?: boolean; focusTheme?: CompanionTheme; nowMs?: number } = {}
   ): Promise<CompanionCheckInResult> {
-    const nowMs = options.nowMs ?? Date.now();
+    await this.ensureStateHydrated();
+    const nowMs = options.nowMs ?? accurateTimeService.now().getTime();
     const { dateStr, hour, minute } = getIstClock(nowMs);
     const slot = resolveTimeSlot(hour, minute);
 
@@ -158,6 +177,15 @@ class HumanCompanionService {
     this.lastCheckInAt = nowMs;
     this.sentTodayCount += 1;
     this.lastTheme = theme;
+    db.collection("systemState").doc("humanCompanion").set(
+      {
+        sentTodayDate: this.sentTodayDate,
+        sentTodayCount: this.sentTodayCount,
+        lastCheckInAt: this.lastCheckInAt,
+        lastTheme: this.lastTheme,
+      },
+      { merge: true }
+    ).catch(() => {});
 
     // Record Friday's proactive check-in so Boss replying on WhatsApp, Telegram, or Live Voice retains full continuity
     try {
