@@ -78,42 +78,84 @@ async function main() {
   await tursoDb._ensureSchema();
 
   let totalDocs = 0;
+  const visitedCols = new Set<string>();
+
+  function shouldTraverseSubcollections(colPath: string): boolean {
+    return (
+      colPath === "memory" ||
+      colPath === "whatsapp_auth" ||
+      colPath === "messenger_chats" ||
+      colPath.startsWith("whatsapp_auth/")
+    );
+  }
 
   async function migrateCollection(
     colRef: admin.firestore.CollectionReference,
     colPath: string
   ): Promise<void> {
-    const snap = await colRef.get();
-    console.log(`📂 Migrating collection "${colPath}" (${snap.size} docs)...`);
+    if (visitedCols.has(colPath)) return;
+    visitedCols.add(colPath);
 
-    const batch = tursoDb.batch();
-    let batchCount = 0;
+    let snap: admin.firestore.QuerySnapshot;
+    try {
+      snap = await colRef.get();
+    } catch (err: any) {
+      console.warn(`⚠️ Skipping collection "${colPath}" read error:`, err?.message || err);
+      return;
+    }
 
-    for (const docSnap of snap.docs) {
-      const cleanData = convertFirestoreTypes(docSnap.data());
-      batch.set(tursoDb.collection(colPath).doc(docSnap.id), cleanData);
-      batchCount++;
-      totalDocs++;
+    if (!snap.empty) {
+      console.log(`📂 Migrating collection "${colPath}" (${snap.size} docs)...`);
+      const batch = tursoDb.batch();
+      let batchCount = 0;
 
-      if (batchCount >= 200) {
-        await batch.commit();
-        batchCount = 0;
+      for (const docSnap of snap.docs) {
+        const cleanData = convertFirestoreTypes(docSnap.data());
+        batch.set(tursoDb.collection(colPath).doc(docSnap.id), cleanData);
+        batchCount++;
+        totalDocs++;
+
+        if (batchCount >= 200) {
+          await batch.commit();
+          batchCount = 0;
+        }
       }
 
-      const subCols = await docSnap.ref.listCollections();
-      for (const sub of subCols) {
-        await migrateCollection(sub, `${colPath}/${docSnap.id}/${sub.id}`);
+      if (batchCount > 0) {
+        await batch.commit();
       }
     }
 
-    if (batchCount > 0) {
-      await batch.commit();
+    // Only traverse subcollections for known hierarchical root collections
+    // (avoids burning 1 Firestore op per leaf doc & avoids REST transcode errors on unusual IDs).
+    // Uses listDocuments() so virtual parent docs (e.g. memory/personalVault, whatsapp_auth/session) are discovered!
+    if (shouldTraverseSubcollections(colPath)) {
+      try {
+        const docRefs = await colRef.listDocuments();
+        for (const docRef of docRefs) {
+          try {
+            const subCols = await docRef.listCollections();
+            for (const sub of subCols) {
+              await migrateCollection(sub, `${colPath}/${docRef.id}/${sub.id}`);
+            }
+          } catch (subErr: any) {
+            console.warn(`⚠️ Skipping subcollections for "${colPath}/${docRef.id}":`, subErr?.message || subErr);
+          }
+        }
+      } catch (listErr: any) {
+        console.warn(`⚠️ listDocuments failed for "${colPath}":`, listErr?.message || listErr);
+      }
     }
   }
 
   const rootCols = await firestore.listCollections();
   for (const col of rootCols) {
     await migrateCollection(col, col.id);
+  }
+
+  // Explicitly ensure known hierarchical collections are checked even if root listCollections skipped virtual parents
+  for (const knownRoot of ["memory", "whatsapp_auth", "messenger_chats"]) {
+    await migrateCollection(firestore.collection(knownRoot), knownRoot);
   }
 
   console.log(`✅ Migration complete! Total documents migrated to Turso: ${totalDocs}`);
