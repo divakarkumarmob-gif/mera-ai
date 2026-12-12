@@ -64,12 +64,13 @@ class ToolsEngine {
   private inMemoryNotes = new Map<string, NoteItem>();
   private isRemindersHydrated = false;
   private lastRemindersHydrateAttemptAt = 0;
+  private remindersHydrateCooldownMs = 60_000;
   private remindersHydratePromise: Promise<void> | null = null;
 
   public async ensureRemindersHydrated(): Promise<void> {
     if (this.isRemindersHydrated) return;
     if (this.remindersHydratePromise) return this.remindersHydratePromise;
-    if (Date.now() - this.lastRemindersHydrateAttemptAt < 60_000) return;
+    if (Date.now() - this.lastRemindersHydrateAttemptAt < this.remindersHydrateCooldownMs) return;
 
     this.lastRemindersHydrateAttemptAt = Date.now();
     this.remindersHydratePromise = (async () => {
@@ -82,8 +83,12 @@ class ToolsEngine {
           this.inMemoryReminders.set(item.id, item);
         });
         this.isRemindersHydrated = true;
-      } catch (err) {
-        console.warn("[ToolsEngine] Failed to hydrate reminders from Firestore:", err);
+        this.remindersHydrateCooldownMs = 60_000;
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        const isQuota = err?.code === 8 || /quota|RESOURCE_EXHAUSTED/i.test(msg);
+        this.remindersHydrateCooldownMs = isQuota ? 15 * 60_000 : 5 * 60_000;
+        console.warn(`[ToolsEngine] Failed to hydrate reminders from Firestore (retry in ${Math.round(this.remindersHydrateCooldownMs / 60_000)}m): ${msg}`);
       } finally {
         this.remindersHydratePromise = null;
       }

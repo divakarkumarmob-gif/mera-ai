@@ -66,10 +66,12 @@ class MemoryEngine {
   private vaultCache: PersonalVaultEntry[] = [];
   private pinnedCache: Array<{ id: string; fact: string; date: string; timestamp: number }> = [];
   private sessionSummariesCache: Array<{ id: string; dateStr: string; summary: string; startTime: number }> = [];
+  private recentSessionsCache: ConversationSession[] = [];
   private profileCache: { profileFacts: string[]; knownMistakes: string[] } = { profileFacts: [], knownMistakes: [] };
   private isMemoryCacheHydrated = false;
   private memoryHydratePromise: Promise<void> | null = null;
   private lastMemoryHydrateAttemptAt = 0;
+  private memoryHydrateCooldownMs = 60_000;
 
   constructor() {
     this.initPromise = this.ensureDefaultVaultEntry();
@@ -78,7 +80,7 @@ class MemoryEngine {
   public async ensureMemoryCachesHydrated(): Promise<void> {
     if (this.isMemoryCacheHydrated) return;
     if (this.memoryHydratePromise) return this.memoryHydratePromise;
-    if (Date.now() - this.lastMemoryHydrateAttemptAt < 60_000) return;
+    if (Date.now() - this.lastMemoryHydrateAttemptAt < this.memoryHydrateCooldownMs) return;
 
     this.lastMemoryHydrateAttemptAt = Date.now();
     this.memoryHydratePromise = (async () => {
@@ -126,6 +128,7 @@ class MemoryEngine {
 
         if (sessionsSnap && !sessionsSnap.empty) {
           const seenSessions = new Set(this.sessionSummariesCache.map((s) => s.id));
+          const seenRecent = new Set(this.recentSessionsCache.map((s) => s.id));
           for (const d of sessionsSnap.docs) {
             const s = d.data() as ConversationSession;
             const summary = s.summary ? decryptData(s.summary).trim() : "";
@@ -138,12 +141,25 @@ class MemoryEngine {
                 startTime: Number(s.startTime) || 0,
               });
             }
+            if (this.recentSessionsCache.length < 10 && !seenRecent.has(d.id)) {
+              seenRecent.add(d.id);
+              this.recentSessionsCache.push({
+                ...s,
+                id: d.id,
+                summary: summary || s.summary,
+                messages: (s.messages || []).map((m) => ({ ...m, text: decryptData(m.text) })),
+              });
+            }
           }
         }
 
         this.isMemoryCacheHydrated = true;
+        this.memoryHydrateCooldownMs = 60_000;
       } catch (e: any) {
-        console.warn("[MemoryEngine] Cache hydration warning (using in-memory cache):", e?.message || e);
+        const msg = e?.message || String(e);
+        const isQuota = e?.code === 8 || /quota|RESOURCE_EXHAUSTED/i.test(msg);
+        this.memoryHydrateCooldownMs = isQuota ? 15 * 60_000 : 5 * 60_000;
+        console.warn(`[MemoryEngine] Cache hydration warning (using in-memory cache, retry in ${Math.round(this.memoryHydrateCooldownMs / 60_000)}m): ${msg}`);
       } finally {
         this.memoryHydratePromise = null;
       }
@@ -588,11 +604,12 @@ ${transcript}`;
     dateStr: string,
     timestamp: number
   ) {
-    // Add to exact Personal Vault (NEVER SUMMARIZED) — dedup by exact text
+    await this.ensureMemoryCachesHydrated();
+
+    // Add to exact Personal Vault (NEVER SUMMARIZED) — dedup against RAM cache
     if (Array.isArray(parsed.exactPersonalFacts) && parsed.exactPersonalFacts.length > 0) {
-      const existingVault = await vaultCol().get();
       const existingFacts = new Set(
-        existingVault.docs.map((d) => (decryptData(d.data().exactFact || "")).toLowerCase().trim())
+        this.vaultCache.map((v) => String(v.exactFact || "").toLowerCase().trim())
       );
 
       for (const item of parsed.exactPersonalFacts) {
@@ -604,11 +621,10 @@ ${transcript}`;
       }
     }
 
-    // Add to global pinned memories — dedup by exact text
+    // Add to global pinned memories — dedup against RAM cache
     if (Array.isArray(parsed.pinnedMemories) && parsed.pinnedMemories.length > 0) {
-      const existingPinned = await pinnedCol().get();
       const existingPinnedFacts = new Set(
-        existingPinned.docs.map((d) => (decryptData(d.data().fact || "")).toLowerCase().trim())
+        this.pinnedCache.map((p) => String(p.fact || "").toLowerCase().trim())
       );
 
       for (const fact of parsed.pinnedMemories) {
@@ -659,6 +675,10 @@ ${transcript}`;
         });
         this.cachedLeanPrompt = null;
       }
+      this.recentSessionsCache = [
+        { ...session, messages: [...session.messages] },
+        ...this.recentSessionsCache.filter((s) => s.id !== session.id),
+      ].slice(0, 10);
       const summaryEncrypted = session.summary ? encryptData(session.summary) : "";
 
       await sessionsCol().doc(session.id).set(
@@ -725,45 +745,52 @@ ${transcript}`;
 
 
 
-  public async getMemories() {
+  public async getMemories(options?: { includeFullSessions?: boolean }) {
     try {
-      const [vaultSnap, pinnedSnap, profileSnap, sessionsSnap] = await Promise.all([
-        vaultCol().get(),
-        pinnedCol().orderBy("timestamp", "asc").get(),
-        profileDoc().get(),
-        sessionsCol().orderBy("startTime", "desc").limit(10).get(),
-      ]);
+      await this.ensureMemoryCachesHydrated();
 
-      const profileData = profileSnap.exists ? profileSnap.data()! : { profileFacts: [], knownMistakes: [] };
+      let recentSessions: any[] =
+        this.recentSessionsCache.length > 0
+          ? [...this.recentSessionsCache].reverse()
+          : this.sessionSummariesCache.slice(0, 10).map((s) => ({
+              id: s.id,
+              dateStr: s.dateStr,
+              summary: s.summary,
+              startTime: s.startTime,
+              messages: [],
+            }));
+
+      if (options?.includeFullSessions) {
+        try {
+          const sessionsSnap = await sessionsCol().orderBy("startTime", "desc").limit(10).get();
+          recentSessions = sessionsSnap.docs
+            .map((d) => {
+              const s = d.data() as ConversationSession;
+              return {
+                ...s,
+                summary: s.summary ? decryptData(s.summary) : s.summary,
+                messages: (s.messages || []).map((m) => ({ ...m, text: decryptData(m.text) })),
+              };
+            })
+            .reverse();
+        } catch {}
+      }
 
       return {
-        personalVault: vaultSnap.docs.map((d) => {
-          const v = d.data() as PersonalVaultEntry;
-          return { ...v, exactFact: decryptData(v.exactFact) };
-        }),
-        pinnedMemories: pinnedSnap.docs.map((d) => {
-          const p = d.data();
-          return { ...p, fact: decryptData(p.fact) };
-        }),
-        profileFacts: profileData.profileFacts || [],
-        knownMistakes: profileData.knownMistakes || [],
-        pastSessionsCount: sessionsSnap.size,
-        recentSessions: sessionsSnap.docs.map((d) => {
-          const s = d.data() as ConversationSession;
-          return {
-            ...s,
-            summary: s.summary ? decryptData(s.summary) : s.summary,
-            messages: (s.messages || []).map((m) => ({ ...m, text: decryptData(m.text) })),
-          };
-        }).reverse(),
+        personalVault: [...this.vaultCache],
+        pinnedMemories: [...this.pinnedCache],
+        profileFacts: [...(this.profileCache.profileFacts || [])],
+        knownMistakes: [...(this.profileCache.knownMistakes || [])],
+        pastSessionsCount: recentSessions.length,
+        recentSessions,
       };
     } catch (e) {
-      console.error("[MemoryEngine] Failed to fetch memories from Firestore:", e);
+      console.error("[MemoryEngine] Failed to fetch memories from cache/Firestore:", e);
       return {
-        personalVault: [],
-        pinnedMemories: [],
-        profileFacts: [],
-        knownMistakes: [],
+        personalVault: [...this.vaultCache],
+        pinnedMemories: [...this.pinnedCache],
+        profileFacts: [...(this.profileCache.profileFacts || [])],
+        knownMistakes: [...(this.profileCache.knownMistakes || [])],
         pastSessionsCount: 0,
         recentSessions: [],
       };
@@ -774,6 +801,7 @@ ${transcript}`;
     this.vaultCache = [];
     this.pinnedCache = [];
     this.sessionSummariesCache = [];
+    this.recentSessionsCache = [];
     this.profileCache = { profileFacts: [], knownMistakes: [] };
     this.cachedLeanPrompt = null;
     try {

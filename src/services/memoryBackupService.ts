@@ -25,7 +25,7 @@ class MemoryBackupService {
     const exportDate = new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
 
     // 1. Vault & Pinned & Sessions
-    const memData = await memoryEngine.getMemories();
+    const memData = await memoryEngine.getMemories({ includeFullSessions: true });
 
     // 2. Daily updates
     const updatesSnap = await db.collection("daily_updates").orderBy("dateStr", "desc").get();
