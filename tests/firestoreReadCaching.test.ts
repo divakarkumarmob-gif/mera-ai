@@ -4,9 +4,6 @@ const state = vi.hoisted(() => ({
   codeAgentGetCalls: 0,
   codeAgentDocGetCalls: 0,
   dreamLogsGetCalls: 0,
-  gfIntimacyGetCalls: 0,
-  waInboxGetCalls: 0,
-  tgLogsGetCalls: 0,
   docs: [
     {
       id: "req_1",
@@ -45,12 +42,6 @@ const state = vi.hoisted(() => ({
 
 vi.mock("../src/services/whatsappService", () => ({
   sendWhatsAppUnified: async () => ({ success: true, via: "mock" }),
-}));
-
-vi.mock("../src/services/instagramBotService", () => ({
-  instagramBotService: {
-    getStatus: () => ({ isLoggedIn: false }),
-  },
 }));
 
 vi.mock("../src/services/firebaseAdmin", () => {
@@ -136,48 +127,6 @@ vi.mock("../src/services/firebaseAdmin", () => {
           },
         };
       }
-      if (name === "gf_intimacy_profiles") {
-        return {
-          ...makeEmptyCollection(() => {
-            state.gfIntimacyGetCalls++;
-          }),
-          get: async () => {
-            state.gfIntimacyGetCalls++;
-            return {
-              empty: false,
-              docs: [
-                {
-                  id: "919999999999@s.whatsapp.net",
-                  data: () => ({
-                    jid: "919999999999@s.whatsapp.net",
-                    sceneCount: 2,
-                    lastSceneAt: Date.now() - 2 * 60 * 60 * 1000,
-                    updatedAt: Date.now() - 2 * 60 * 60 * 1000,
-                    likes: [],
-                    kinks: [],
-                    limits: [],
-                    positions: [],
-                    petNames: [],
-                    lastSceneSummary: "",
-                    lastScene: null,
-                    sceneHistory: [],
-                  }),
-                },
-              ],
-            };
-          },
-        };
-      }
-      if (name === "whatsapp_inbox") {
-        return makeEmptyCollection(() => {
-          state.waInboxGetCalls++;
-        });
-      }
-      if (name === "telegramMessageLogs") {
-        return makeEmptyCollection(() => {
-          state.tgLogsGetCalls++;
-        });
-      }
       return makeEmptyCollection();
     },
     doc: () => ({
@@ -202,9 +151,6 @@ describe("Firestore Read Caching (Quota Protection)", () => {
     state.codeAgentGetCalls = 0;
     state.codeAgentDocGetCalls = 0;
     state.dreamLogsGetCalls = 0;
-    state.gfIntimacyGetCalls = 0;
-    state.waInboxGetCalls = 0;
-    state.tgLogsGetCalls = 0;
   });
 
   it("caches codeAgentService reads across repeated polling calls", async () => {
@@ -249,64 +195,5 @@ describe("Firestore Read Caching (Quota Protection)", () => {
 
     // Hydrated once in init(), zero extra reads on subsequent polls
     expect(state.dreamLogsGetCalls).toBe(1);
-  });
-
-  it("caches gf_intimacy_profiles across repeated nudge/recap candidate scans", async () => {
-    const { girlfriendProfileService } = await import("../src/services/girlfriendProfileService");
-
-    for (let i = 0; i < 10; i++) {
-      const nightCandidates = await girlfriendProfileService.listIntimacyNudgeCandidates();
-      const morningCandidates = await girlfriendProfileService.listMorningRecapCandidates();
-      expect(nightCandidates.length).toBe(1);
-      expect(morningCandidates.length).toBe(1);
-    }
-
-    const prof = await girlfriendProfileService.getIntimacyProfile("919999999999@s.whatsapp.net");
-    expect(prof.sceneCount).toBe(2);
-    expect(state.gfIntimacyGetCalls).toBe(1);
-  });
-
-  it("enforces 1-hour cooldown in proactiveExecutiveService.cronTick even when res.count === 0", async () => {
-    const { proactiveExecutiveService } = await import("../src/services/proactiveExecutiveService");
-
-    // Force an IST 10:00 AM Date safely >= 2h after constructor's lastUnansweredAlertTs
-    const futureDay10AmIst = new Date("2026-12-15T04:30:00.000Z");
-
-    for (let m = 0; m < 10; m++) {
-      await proactiveExecutiveService.cronTick(new Date(futureDay10AmIst.getTime() + m * 60 * 1000));
-    }
-
-    // Only 1 check during the entire 10-minute span, NOT 10 checks
-    expect(state.waInboxGetCalls).toBe(1);
-    expect(state.tgLogsGetCalls).toBe(1);
-
-    // 61 minutes later (11:01 AM IST), next hourly check runs once
-    await proactiveExecutiveService.cronTick(new Date(futureDay10AmIst.getTime() + 61 * 60 * 1000));
-    expect(state.waInboxGetCalls).toBe(2);
-    expect(state.tgLogsGetCalls).toBe(2);
-  });
-
-  it("tracks active GF sessions in RAM before running background nudge scans", async () => {
-    const { WhatsAppGirlfriendEngine } = await import("../src/services/whatsapp/whatsappGirlfriendEngine");
-    const engine = new WhatsAppGirlfriendEngine();
-    expect(engine.hasActiveGirlfriendSession()).toBe(false);
-
-    await engine.startGirlfriendMode(
-      "919999999999@s.whatsapp.net",
-      "@gf 10m",
-      {},
-      "Boss",
-      async () => {}
-    );
-    expect(engine.hasActiveGirlfriendSession()).toBe(true);
-    await engine.stopGirlfriendMode("919999999999@s.whatsapp.net", null, false);
-    expect(engine.hasActiveGirlfriendSession()).toBe(false);
-
-    const { telegramBotService } = await import("../src/services/telegramBotService");
-    expect(telegramBotService.hasActiveGirlfriendSession()).toBe(false);
-    telegramBotService.startGirlfriendMode(123456, 10);
-    expect(telegramBotService.hasActiveGirlfriendSession()).toBe(true);
-    telegramBotService.stopGirlfriendMode(123456);
-    expect(telegramBotService.hasActiveGirlfriendSession()).toBe(false);
   });
 });

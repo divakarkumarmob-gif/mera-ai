@@ -1,7 +1,6 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { DEFAULT_GEMINI_MODEL_CHAIN, geminiKeyPoolService } from "./geminiKeyPoolService";
 import { dialogueStateTrackerService } from "./dialogueStateTrackerService";
-import { buildGeminiChatHistory } from "../utils/geminiHistoryHelper";
 
 export interface ClassifiedIntent {
   action: string;
@@ -542,111 +541,96 @@ class IntentClassifierService {
     const systemPrompt = this.buildSystemPrompt(context);
 
     // ── Phase 2: Multi-Turn Conversation History Structuring ──
-    const parsedRecent = (context.recentMessages || [])
-      .filter((m): m is string => typeof m === "string" && m.trim().length > 0)
-      .slice(-6)
-      .map((m) => ({
-        isBot: /^(?:Friday|Bot|Assistant|AI|🌙 Personal chief executive)/i.test(m.trim()),
-        text: m.trim(),
-      }));
-    const { history: builtHistory, trailingUserText } = buildGeminiChatHistory(parsedRecent, userText, 8);
-    const finalUserInput = trailingUserText
-      ? `[Previous message]: ${trailingUserText}\n[Current message]: ${effectiveUserText}`
-      : effectiveUserText;
-    const multiTurnContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [
-      ...builtHistory,
-      { role: "user", parts: [{ text: finalUserInput }] },
-    ];
+    const multiTurnContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
 
-    // Try models with automatic multi-key failover (Tier 3 Intent -> Tier 4 Fallback -> Pool keys)
-    const tierClients = geminiKeyPoolService.getTierCandidateClients("intent");
-    const candidates = tierClients.length > 0
-      ? tierClients
-      : [{ client: (await import("./geminiKeyPoolService")).getIntentGeminiClient(), apiKey: "", keyIndex: -1 }];
+    if (context.recentMessages && context.recentMessages.length > 0) {
+      for (const m of context.recentMessages.slice(-6)) {
+        if (!m || typeof m !== "string") continue;
+        const isBot = /^(?:Friday|Bot|Assistant|AI|🌙 Personal chief executive)/i.test(m);
+        multiTurnContents.push({
+          role: isBot ? "model" : "user",
+          parts: [{ text: m }],
+        });
+      }
+    }
 
-    const modelsToTry = this.models.slice(0, 4); // Top 4 reliable models across available keys
-    for (const model of modelsToTry) {
-      for (const clientEntry of candidates) {
-        try {
-          const response = await Promise.race([
-            clientEntry.client.models.generateContent({
-              model,
-              contents: multiTurnContents,
-              config: {
-                systemInstruction: systemPrompt,
-                tools: [{ functionDeclarations: INTENT_FUNCTION_DECLARATIONS as any }],
-                toolConfig: { functionCallingConfig: { mode: "AUTO" as any } },
-                temperature: 0.1,
-                maxOutputTokens: 1024,
-              },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`Intent classification timed out after 10000ms (${model})`)), 10000)
-            ),
-          ]);
+    // Ensure valid turn alternation before the final user message
+    if (multiTurnContents.length > 0 && multiTurnContents[multiTurnContents.length - 1].role === "user") {
+      multiTurnContents.push({
+        role: "model",
+        parts: [{ text: "Context acknowledged." }],
+      });
+    }
 
-          if (clientEntry.keyIndex >= 0) {
-            geminiKeyPoolService.recordSuccess(clientEntry.keyIndex);
+    multiTurnContents.push({
+      role: "user",
+      parts: [{ text: effectiveUserText }],
+    });
+
+    // Try each model in the model chain sequentially with Tier 3 Intent Client
+    const { getIntentGeminiClient } = await import("./geminiKeyPoolService");
+    const ai = getIntentGeminiClient();
+
+    for (const model of this.models) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: multiTurnContents,
+          config: {
+            systemInstruction: systemPrompt,
+            tools: [{ functionDeclarations: INTENT_FUNCTION_DECLARATIONS as any }],
+            toolConfig: { functionCallingConfig: { mode: "ANY" as any } },
+            temperature: 0.1,
+            maxOutputTokens: 1024,
+          },
+        });
+
+        let functionCall: any = null;
+        if (response.functionCalls && response.functionCalls.length > 0) {
+          functionCall = response.functionCalls[0];
+        } else {
+          const parts = response.candidates?.[0]?.content?.parts || [];
+          const partWithCall = parts.find((p: any) => p && p.functionCall);
+          if (partWithCall) {
+            functionCall = partWithCall.functionCall;
+          }
+        }
+
+        if (functionCall && functionCall.name) {
+          const params = (functionCall.args as Record<string, any>) || {};
+          if (rewriteRes.isRewritten && rewriteRes.resolvedEntity) {
+            params.referencedContext = rewriteRes.resolvedEntity.label;
           }
 
-          let functionCall: any = null;
-          if (response.functionCalls && response.functionCalls.length > 0) {
-            functionCall = response.functionCalls[0];
-          } else {
-            const parts = response.candidates?.[0]?.content?.parts || [];
-            const partWithCall = parts.find((p: any) => p && p.functionCall);
-            if (partWithCall) {
-              functionCall = partWithCall.functionCall;
-            }
-          }
-
-          if (functionCall && functionCall.name) {
-            const params = (functionCall.args as Record<string, any>) || {};
-            if (rewriteRes.isRewritten && rewriteRes.resolvedEntity) {
-              params.referencedContext = rewriteRes.resolvedEntity.label;
-            }
-
-            return {
-              action: functionCall.name,
-              confidence: 0.95,
-              parameters: params,
-              reasoning: `LLM (${model}) classified intent as ${functionCall.name}${rewriteRes.isRewritten ? ` [Resolved Co-reference: "${effectiveUserText}"]` : ""}`,
-              originalText: userText,
-              rewrittenText: rewriteRes.isRewritten ? effectiveUserText : undefined,
-              resolvedEntity: rewriteRes.resolvedEntity?.label,
-            };
-          }
-
-          // If no function call, it's general chat
-          const textResponse = response.text?.trim() || "";
           return {
-            action: "general_chat",
-            confidence: 0.9,
-            parameters: { response: textResponse },
-            reasoning: `LLM (${model}) responded naturally without tool call - general conversation`,
+            action: functionCall.name,
+            confidence: 0.95,
+            parameters: params,
+            reasoning: `LLM (${model}) classified intent as ${functionCall.name}${rewriteRes.isRewritten ? ` [Resolved Co-reference: "${effectiveUserText}"]` : ""}`,
             originalText: userText,
             rewrittenText: rewriteRes.isRewritten ? effectiveUserText : undefined,
             resolvedEntity: rewriteRes.resolvedEntity?.label,
           };
-        } catch (error: any) {
-          const errMsg = String(error?.message || error);
-          console.warn(`[IntentClassifier] Model ${model} failed on key #${clientEntry.keyIndex + 1}:`, errMsg);
-          if (clientEntry.keyIndex >= 0) {
-            if (error?.status === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(errMsg)) {
-              geminiKeyPoolService.recordRateLimitError(clientEntry.keyIndex);
-              continue; // Try next key with same model
-            }
-            geminiKeyPoolService.recordGenericError(clientEntry.keyIndex);
-          }
-          // If model itself is 404 / unsupported, break inner key loop and move to next model
-          if (/404|not found|not supported/i.test(errMsg)) {
-            break;
-          }
         }
+
+        // If no function call, it's general chat
+        const textResponse = response.text?.trim() || "";
+        return {
+          action: "general_chat",
+          confidence: 0.9,
+          parameters: { response: textResponse },
+          reasoning: `LLM (${model}) responded naturally without tool call - general conversation`,
+          originalText: userText,
+          rewrittenText: rewriteRes.isRewritten ? effectiveUserText : undefined,
+          resolvedEntity: rewriteRes.resolvedEntity?.label,
+        };
+      } catch (error: any) {
+        console.warn(`[IntentClassifier] Model ${model} failed, trying next:`, error?.message || error);
+        // Continue to next model in the chain
       }
     }
 
-    console.warn("[IntentClassifier] All models/keys failed or exhausted, using fallback classification.");
+    console.warn("[IntentClassifier] All 5 LLM models failed or exhausted, using fallback classification.");
     return this.fallbackClassification(effectiveUserText, context);
   }
 

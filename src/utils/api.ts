@@ -14,11 +14,10 @@ export function getBackendBaseUrl(): string {
     return custom.trim().replace(/\/+$/, '');
   }
 
-  // 2. Vite environment variable injected during build (e.g. Vercel VITE_BACKEND_URL / BACKEND_URL or GitHub Actions APK build)
-  const injectedUrl = typeof __VITE_BACKEND_URL__ !== 'undefined' ? __VITE_BACKEND_URL__ : '';
-  const envUrl = ((import.meta as any).env?.VITE_BACKEND_URL || injectedUrl || '').trim();
-  if (envUrl && !envUrl.includes('localhost')) {
-    return envUrl.replace(/\/+$/, '');
+  // 2. Vite environment variable injected during build (e.g. from GitHub Actions APK build workflow)
+  const envUrl = (import.meta as any).env?.VITE_BACKEND_URL;
+  if (envUrl && typeof envUrl === 'string' && envUrl.trim() && !envUrl.includes('localhost')) {
+    return envUrl.trim().replace(/\/+$/, '');
   }
 
   // 3. Detect if running inside a native mobile environment (Friday Native Android / Capacitor / file://)
@@ -65,20 +64,4 @@ export function getWsUrl(): string {
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/live`;
-}
-
-/**
- * Resolves relative /api/ media or download URLs (used by <audio>, <a>, etc.
- * that bypass window.fetch) to the configured backend server, optionally
- * appending an auth token query param for protected endpoints.
- */
-export function resolveMediaUrl(url: string, token?: string | null): string {
-  if (!url) return '';
-  if (!url.startsWith('/api/')) return url;
-  const resolved = getApiUrl(url);
-  if (token && !resolved.includes('token=')) {
-    const sep = resolved.includes('?') ? '&' : '?';
-    return `${resolved}${sep}token=${encodeURIComponent(token)}`;
-  }
-  return resolved;
 }

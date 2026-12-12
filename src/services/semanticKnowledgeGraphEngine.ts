@@ -176,11 +176,6 @@ class SemanticKnowledgeGraphEngine {
       graphLines.join("\n") +
       "\n";
   }
-
-  public async getGraphEntityNames(): Promise<string[]> {
-    await this.init();
-    return Array.from(this.nodes.values()).map((n) => n.name).filter(Boolean);
-  }
 }
 
 export const semanticKnowledgeGraphEngine = new SemanticKnowledgeGraphEngine();

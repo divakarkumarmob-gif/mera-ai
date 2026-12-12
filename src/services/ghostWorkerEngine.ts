@@ -1,4 +1,4 @@
-import { db } from "./firebaseAdmin";
+import { getFirestore } from "firebase-admin/firestore";
 import { sendWhatsAppUnified } from "./whatsappService";
 
 export interface GhostWorkerTask {
@@ -19,7 +19,7 @@ class GhostWorkerEngine {
   private loadPromise: Promise<void> | null = null;
 
   private getDb() {
-    return db;
+    return getFirestore();
   }
 
   public async init(): Promise<void> {

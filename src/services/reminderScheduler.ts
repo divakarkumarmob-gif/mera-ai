@@ -1,5 +1,5 @@
 import { toolsEngine, ReminderItem } from "./toolsEngine";
-import { notifyBossOnWhatsAppAndTelegram } from "./crossChannelNotifyService";
+import { sendWhatsAppUnified } from "./whatsappService";
 
 // ---------------------------------------------------------------------------
 // Reminder scheduler — the missing piece from Bug #8.
@@ -67,18 +67,39 @@ class ReminderScheduler {
       console.error("[ReminderScheduler] Failed to notify connected clients:", e);
     }
 
-    // 2. Deliver simultaneously via WhatsApp + Telegram with dynamic owner lookup and plain-text fallback
-    const message = `⏰ *Alarm / Reminder:* ${reminder.title}${reminder.timeString ? ` _(${reminder.timeString})_` : ""}`;
-    const delivery = await notifyBossOnWhatsAppAndTelegram(message);
-    if (delivery.whatsapp.sent) {
-      console.log(`[ReminderScheduler] Reminder delivered via ${delivery.whatsapp.detail || "WhatsApp"}`);
+    // 2. Send via WhatsApp to the owner's number, if configured.
+    const ownerPhone = process.env.OWNER_WHATSAPP_NUMBER;
+    let waDelivered = false;
+    if (ownerPhone) {
+      const message = `⏰ *Reminder:* ${reminder.title}${reminder.timeString ? ` _(${reminder.timeString})_` : ""}`;
+      const sendRes = await sendWhatsAppUnified(ownerPhone, message);
+      if (sendRes.success) {
+        waDelivered = true;
+        console.log(`[ReminderScheduler] Reminder delivered via ${sendRes.via || "WhatsApp"}`);
+      } else {
+        console.warn(`[ReminderScheduler] WhatsApp delivery skipped/failed: ${sendRes.message}`);
+      }
     } else {
-      console.warn(`[ReminderScheduler] WhatsApp delivery skipped/failed: ${delivery.whatsapp.detail}`);
+      console.warn(
+        "[ReminderScheduler] OWNER_WHATSAPP_NUMBER not set — skipping WhatsApp delivery. " +
+          "Set it in your .env to receive reminders on WhatsApp even when the app isn't open."
+      );
     }
-    if (delivery.telegram.sent) {
-      console.log("[ReminderScheduler] Reminder also delivered via Telegram.");
-    } else {
-      console.warn(`[ReminderScheduler] Telegram delivery skipped/failed: ${delivery.telegram.detail}`);
+
+    // 3. Also deliver via Telegram if configured (dual-channel delivery)
+    const tgToken   = process.env.TELEGRAM_BOT_TOKEN;
+    const tgChatId  = process.env.TELEGRAM_BOSS_CHAT_ID || process.env.TELEGRAM_OWNER_CHAT_ID;
+    if (tgToken && tgChatId) {
+      try {
+        const tgMsg = encodeURIComponent(
+          `⏰ *Reminder:* ${reminder.title}${reminder.timeString ? ` _(${reminder.timeString})_` : ""}`
+        );
+        const url = `https://api.telegram.org/bot${tgToken}/sendMessage?chat_id=${tgChatId}&text=${tgMsg}&parse_mode=Markdown`;
+        await fetch(url);
+        console.log("[ReminderScheduler] Reminder also delivered via Telegram.");
+      } catch (tgErr) {
+        console.warn("[ReminderScheduler] Telegram delivery failed:", tgErr);
+      }
     }
 
 

@@ -431,7 +431,6 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
   // ── 4. 24/7 AUTOMATED BACKGROUND CRON DAEMON (RENDER READY) ───────────────
   private cronIntervalTimer: any = null;
   private lastBriefingDateStr: string = "";
-  private lastNightlyCleanupDateStr: string = "";
   private lastUnansweredAlertTs: number = Date.now();
 
   public startBackgroundExecutiveCronDaemon(): void {
@@ -454,7 +453,8 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
     }, 15000);
   }
 
-  public async cronTick(now: Date = new Date()): Promise<void> {
+  private async cronTick(): Promise<void> {
+    const now = new Date();
     // Use IST timezone (Asia/Kolkata)
     const istTimeStr = now.toLocaleTimeString("en-US", { timeZone: "Asia/Kolkata", hour12: false });
     const istDateStr = now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // YYYY-MM-DD
@@ -471,24 +471,12 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
       await this.broadcastToBoss(briefingText);
     }
 
-    // 1b. Nightly Memory Consolidation & Duplicate Auto-Cleanup: 03:05 AM to 03:20 AM IST
-    if (hour === 3 && minute >= 5 && minute <= 20 && this.lastNightlyCleanupDateStr !== istDateStr) {
-      this.lastNightlyCleanupDateStr = istDateStr;
-      try {
-        const { unifiedMemoryService } = await import("./unifiedMemoryService");
-        await unifiedMemoryService.runNightlyConsolidation();
-      } catch (err: any) {
-        console.warn("[ProactiveExecutive] Nightly memory cleanup warning:", err?.message || err);
-      }
-    }
-
     // 2. Hourly Unanswered Messages Sentinel (Between 9 AM and 10 PM IST)
-    const nowTs = now.getTime();
+    const nowTs = Date.now();
     if (hour >= 9 && hour <= 22 && nowTs - this.lastUnansweredAlertTs > 60 * 60 * 1000) {
-      // Stamp cooldown before querying so zero-result checks and slow runs never re-poll every 60s
-      this.lastUnansweredAlertTs = nowTs;
       const res = await this.checkPendingUnansweredMessages(3);
       if (res.count > 0) {
+        this.lastUnansweredAlertTs = nowTs;
         console.log(`[ProactiveExecutive] 📬 Unanswered messages detected (${res.count} pending). Sending sentinel alert...`);
         await this.broadcastToBoss(`⚠️ *Unanswered Messages Reminder:*\n\n${res.formattedSummary}`);
       }

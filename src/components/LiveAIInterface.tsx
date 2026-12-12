@@ -1,29 +1,29 @@
-import React, { useState, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { X, Mic, Plus, Loader2, Settings, ChevronDown, ChevronLeft, ChevronRight, Captions, MessageSquare, Square, Code2, Terminal, Shield, ShieldCheck, Trash2, Key, Check, AlertCircle, Send, Instagram, Download, Radio, Music, Sparkles, Sliders, Volume2, Bot, Layers, Cpu, Phone, Eye, EyeOff, Copy, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import FridayModel3D, { type AvatarAction, AVATAR_ACTION_LIST, normalizeAvatarAction } from './FridayModel3D';
 import ChatHistoryModal from './ChatHistoryModal';
 import WhatsAppPairModal from './WhatsAppPairModal';
-const CodeAgentPage = lazy(() => import('./CodeAgentPage'));
-const WebCrawlerStudioModal = lazy(() => import('./WebCrawlerStudioModal'));
-const PerchanceStudioModal = lazy(() => import('./PerchanceStudioModal'));
-const YouTubeStudioModal = lazy(() => import('./YouTubeStudioModal').then((m) => ({ default: m.YouTubeStudioModal })));
-const MemoryBackupModal = lazy(() => import('./MemoryBackupModal'));
-const WifiRadarModal = lazy(() => import('./WifiRadarModal'));
-const HolographicLabModal = lazy(() => import('./HolographicLabModal').then((m) => ({ default: m.HolographicLabModal })));
-const FreeFireCoachModal = lazy(() => import('./FreeFireCoachModal').then((m) => ({ default: m.FreeFireCoachModal })));
-const PhoneIntelligenceModal = lazy(() => import('./PhoneIntelligenceModal'));
-const ExotelTelephonyModal = lazy(() => import('./ExotelTelephonyModal').then((m) => ({ default: m.ExotelTelephonyModal })));
-const ModelTesterCapsule = lazy(() => import('./ModelTesterCapsule').then((m) => ({ default: m.ModelTesterCapsule })));
-const LearningCapsule = lazy(() => import('./LearningCapsule').then((m) => ({ default: m.LearningCapsule })));
+import CodeAgentPage from './CodeAgentPage';
+import WebCrawlerStudioModal from './WebCrawlerStudioModal';
+import PerchanceStudioModal from './PerchanceStudioModal';
+import { YouTubeStudioModal } from './YouTubeStudioModal';
+import MemoryBackupModal from './MemoryBackupModal';
+import WifiRadarModal from './WifiRadarModal';
+import { HolographicLabModal } from './HolographicLabModal';
+import { FreeFireCoachModal } from './FreeFireCoachModal';
+import PhoneIntelligenceModal from './PhoneIntelligenceModal';
+import { ExotelTelephonyModal } from './ExotelTelephonyModal';
+import { ModelTesterCapsule } from './ModelTesterCapsule';
 import { Gamepad2, PhoneCall, FlaskConical } from 'lucide-react';
-import { getWsUrl, getApiUrl, resolveMediaUrl } from '@/utils/api';
+import { getWsUrl, getApiUrl } from '@/utils/api';
 import { wakeWordManager } from '@/utils/wakeWord';
 import { getAppToken, clearAppSession } from '@/utils/appSecurityClient';
 import { screenWakeLock } from '@/utils/screenWakeLock';
 import { backgroundLocationService } from '@/utils/backgroundLocationService';
 import { mobileNotificationService } from '@/utils/mobileNotificationService';
 import { MusicCapsule } from './MusicCapsule';
+import { LearningCapsule } from './LearningCapsule';
 import { MusicStudioModal } from './MusicStudioModal';
 import { SongPreviewModal, PreviewCandidate } from './SongPreviewModal';
 import { ProductDeckCarousel } from './ProductDeckCarousel';
@@ -714,7 +714,7 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
         });
 
         stopMusicPlayback();
-        const directUrl = resolveMediaUrl(song.audioUrl || '', getAppToken());
+        const directUrl = song.audioUrl || '';
 
         // If YouTube song, start silent Web Audio keepalive so Android WebView / iOS Safari keeps background thread alive
         if (song.isYouTube || song.videoId) {
@@ -3105,7 +3105,7 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
                                             stopMusicPlayback();
                                             const audio = new Audio();
                                             audio.crossOrigin = 'anonymous';
-                                            audio.src = resolveMediaUrl(identifiedSong.previewUrl, getAppToken());
+                                            audio.src = identifiedSong.previewUrl;
                                             audio.volume = 0.85;
                                             audio.onended = () => setNowPlayingMusic(prev => prev ? { ...prev, isPlaying: false } : null);
                                             audio.onerror = () => setNowPlayingMusic(prev => prev ? { ...prev, hasError: true, isPlaying: false, errorMessage: 'Preview audio error' } : null);
@@ -3847,21 +3847,19 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
             </AnimatePresence>
 
             {showChatHistory && <ChatHistoryModal onClose={() => setShowChatHistory(false)} />}
+            {showCodeAgent && <CodeAgentPage onClose={() => setShowCodeAgent(false)} />}
+            {showWebCrawler && <WebCrawlerStudioModal onClose={() => setShowWebCrawler(false)} />}
+            {showPerchanceStudio && <PerchanceStudioModal onClose={() => setShowPerchanceStudio(false)} />}
+            <YouTubeStudioModal isOpen={showYouTubeStudio} onClose={() => setShowYouTubeStudio(false)} />
             <WhatsAppPairModal isOpen={showWhatsAppModal} onClose={() => setShowWhatsAppModal(false)} />
-            <Suspense fallback={null}>
-                {showCodeAgent && <CodeAgentPage onClose={() => setShowCodeAgent(false)} />}
-                {showWebCrawler && <WebCrawlerStudioModal onClose={() => setShowWebCrawler(false)} />}
-                {showPerchanceStudio && <PerchanceStudioModal onClose={() => setShowPerchanceStudio(false)} />}
-                {showYouTubeStudio && <YouTubeStudioModal isOpen={true} onClose={() => setShowYouTubeStudio(false)} />}
-                {showBackupModal && <MemoryBackupModal onClose={() => setShowBackupModal(false)} />}
-                {showWifiRadar && <WifiRadarModal onClose={() => setShowWifiRadar(false)} />}
-                {showHologramLab && <HolographicLabModal isOpen={true} onClose={() => setShowHologramLab(false)} initialModelId={hologramInitialModel} />}
-                {showFreeFireCoach && <FreeFireCoachModal isOpen={true} onClose={() => setShowFreeFireCoach(false)} />}
-                {showPhoneIntelligence && <PhoneIntelligenceModal isOpen={true} onClose={() => setShowPhoneIntelligence(false)} />}
-                {showExotelModal && <ExotelTelephonyModal isOpen={true} onClose={() => setShowExotelModal(false)} />}
-                {showModelTester && <ModelTesterCapsule isOpen={true} onClose={() => setShowModelTester(false)} />}
-                {showLearningCapsule && <LearningCapsule onClose={() => setShowLearningCapsule(false)} />}
-            </Suspense>
+            {showBackupModal && <MemoryBackupModal onClose={() => setShowBackupModal(false)} />}
+            {showWifiRadar && <WifiRadarModal onClose={() => setShowWifiRadar(false)} />}
+            <HolographicLabModal isOpen={showHologramLab} onClose={() => setShowHologramLab(false)} initialModelId={hologramInitialModel} />
+            <FreeFireCoachModal isOpen={showFreeFireCoach} onClose={() => setShowFreeFireCoach(false)} />
+            <PhoneIntelligenceModal isOpen={showPhoneIntelligence} onClose={() => setShowPhoneIntelligence(false)} />
+            <ExotelTelephonyModal isOpen={showExotelModal} onClose={() => setShowExotelModal(false)} />
+            <ModelTesterCapsule isOpen={showModelTester} onClose={() => setShowModelTester(false)} />
+            {showLearningCapsule && <LearningCapsule onClose={() => setShowLearningCapsule(false)} />}
 
 
             {/* Deep Research Report Modal */}

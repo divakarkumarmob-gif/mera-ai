@@ -4141,39 +4141,6 @@ const rawFunctionDeclarations: any[] = [
       "properties": {},
       "required": []
     }
-  },
-  {
-    "name": "get_latest_cross_channel_activity",
-    "description": "Fetch the latest real-time activity, messages, alarms/reminders, upcoming meetings, and newly learned facts across WhatsApp, Telegram, and Live Voice during an active call. Use whenever Boss asks 'WhatsApp ya Telegram par abhi kya aaya?', 'maine thodi der pehle WA/TG par kya bola tha?', 'mere latest alarms aur meetings check karo', or references something from another channel.",
-    "parameters": {
-      "type": "OBJECT",
-      "properties": {
-        "channelFilter": {
-          "type": "STRING",
-          "enum": ["all", "whatsapp", "telegram", "live_voice"],
-          "description": "Filter by channel ('all' by default, or 'whatsapp', 'telegram', 'live_voice')"
-        },
-        "limit": {
-          "type": "NUMBER",
-          "description": "Number of recent cross-channel turns to fetch (default 10)"
-        }
-      },
-      "required": []
-    }
-  },
-  {
-    "name": "get_entity_dossier",
-    "description": "Fetch a unified smart context card (dossier) for any person, contact, or project combining saved relations, personal facts, knowledge graph links, upcoming meetings, and recent mentions across Live, WhatsApp, and Telegram.",
-    "parameters": {
-      "type": "OBJECT",
-      "properties": {
-        "entityName": {
-          "type": "STRING",
-          "description": "Person or project name (e.g. 'Rahul', 'Amit', 'Mera-AI')"
-        }
-      },
-      "required": ["entityName"]
-    }
   }
 ];
 

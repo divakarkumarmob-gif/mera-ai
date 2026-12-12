@@ -1,19 +1,13 @@
 import admin from "firebase-admin";
-import {
-  createTursoClientFromEnv,
-  createTursoFirestoreDb,
-  TursoFieldValue,
-} from "./tursoDb";
 
 // ---------------------------------------------------------------------------
-// Unified Database Layer: Turso (libSQL/SQLite) Primary + Firestore Legacy Fallback
+// Firebase Admin SDK initialization (server-side only — never expose these
+// credentials to the client/browser).
 //
-// Primary (Turso Free Tier: 500M reads / 10M writes per month, zero card):
-//   TURSO_DATABASE_URL=libsql://your-db-name.turso.io
-//   TURSO_AUTH_TOKEN=your-turso-auth-token
-//
-// Legacy fallback (only used when TURSO_DATABASE_URL is not set):
-//   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY
+// Required env vars (see .env.example):
+//   FIREBASE_PROJECT_ID
+//   FIREBASE_CLIENT_EMAIL
+//   FIREBASE_PRIVATE_KEY   (paste with \n literal newlines, we un-escape below)
 // ---------------------------------------------------------------------------
 
 function sanitizeValue(val?: string): string | undefined {
@@ -28,14 +22,17 @@ function sanitizeValue(val?: string): string | undefined {
 function sanitizePrivateKey(rawKey?: string): string | undefined {
   if (!rawKey) return undefined;
   let key = rawKey.trim();
+  // Strip outer quotes if pasted with quotes
   if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
     key = key.slice(1, -1).trim();
   }
+  // Replace escaped newlines with actual newlines
   key = key.replace(/\\n/g, "\n").replace(/\r\n/g, "\n").trim();
   return key;
 }
 
 function buildCredential(): admin.credential.Credential | undefined {
+  // Option 1: Entire service account JSON in one env var (convenient for Render/cloud)
   if (process.env.FIREBASE_SERVICE_ACCOUNT) {
     try {
       const parsed = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
@@ -53,6 +50,10 @@ function buildCredential(): admin.credential.Credential | undefined {
   const privateKey = sanitizePrivateKey(process.env.FIREBASE_PRIVATE_KEY);
 
   if (!projectId || !clientEmail || !privateKey) {
+    console.warn(
+      "[FirebaseAdmin] WARNING: FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY not fully set. " +
+        "Firestore calls will fail until these are configured."
+    );
     return undefined;
   }
 
@@ -63,50 +64,33 @@ function buildCredential(): admin.credential.Credential | undefined {
   } as admin.ServiceAccount);
 }
 
-const tursoClient = createTursoClientFromEnv();
-export const isTursoEnabled = Boolean(tursoClient);
-export const dbProvider: "turso" | "firestore" = tursoClient ? "turso" : "firestore";
-
-let resolvedDb: admin.firestore.Firestore;
-let resolvedFieldValue: typeof admin.firestore.FieldValue;
-
-if (tursoClient) {
-  resolvedDb = createTursoFirestoreDb(tursoClient) as unknown as admin.firestore.Firestore;
-  resolvedFieldValue = TursoFieldValue as unknown as typeof admin.firestore.FieldValue;
-  console.log("[Database] ✅ Turso (libSQL) active as primary database.");
-} else {
-  if (!admin.apps.length) {
-    const projectId = sanitizeValue(process.env.FIREBASE_PROJECT_ID);
-    const credential = buildCredential();
-    if (credential) {
-      admin.initializeApp({ credential, projectId });
-    } else {
-      console.warn(
-        "[Database] WARNING: Neither TURSO_DATABASE_URL nor Firebase credentials are set. " +
-          "Configure TURSO_DATABASE_URL + TURSO_AUTH_TOKEN to enable persistence."
-      );
-      try {
-        admin.initializeApp({ projectId });
-      } catch {
-        console.warn("[Database] Initialized without credentials.");
-      }
-    }
-  }
-
-  resolvedDb = admin.apps.length ? admin.firestore() : (null as unknown as admin.firestore.Firestore);
-  if (resolvedDb) {
+if (!admin.apps.length) {
+  const projectId = sanitizeValue(process.env.FIREBASE_PROJECT_ID);
+  const credential = buildCredential();
+  if (credential) {
+    admin.initializeApp({ credential, projectId });
+  } else {
+    // Initialize with application default or dummy to prevent app crash on startup
     try {
-      resolvedDb.settings({
-        ignoreUndefinedProperties: true,
-        preferRest: true,
-      });
-    } catch {
-      // ignore if settings already applied
+      admin.initializeApp({ projectId });
+    } catch (e) {
+      console.warn("[FirebaseAdmin] Initialized without credentials. Configure Firebase env vars to enable Firestore.");
     }
   }
-  resolvedFieldValue = admin.firestore.FieldValue;
 }
 
-export const db = resolvedDb;
-export const FieldValue = resolvedFieldValue;
+export const db = admin.apps.length ? admin.firestore() : (null as unknown as admin.firestore.Firestore);
+if (db) {
+  try {
+    db.settings({
+      ignoreUndefinedProperties: true,
+      // Use REST transport instead of gRPC to prevent "stream reading error: wsarecv" 
+      // crashes on Windows / IPv6 connections where Google forcibly resets gRPC streams.
+      preferRest: true,
+    });
+  } catch {
+    // ignore if settings already applied
+  }
+}
+export const FieldValue = admin.firestore.FieldValue;
 export default admin;

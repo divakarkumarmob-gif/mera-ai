@@ -19,17 +19,12 @@ class LiveCircadianSessionService {
   private activeSessionId: string = "live_boss_continuous";
   private geminiAi?: GoogleGenAI;
   private rotationCheckInterval?: NodeJS.Timeout;
-  private initDbPromise: Promise<void>;
 
   constructor() {
     this.activeCycleId = this.getCircadianCycleId();
     // Ensure memoryEngine has the active continuous session initialized
     memoryEngine.startSession(this.getCurrentLiveSessionId());
-    this.initDbPromise = this.initSessionFromDb().catch(() => {});
-  }
-
-  public async ensureInitialized(): Promise<void> {
-    await this.initDbPromise;
+    this.initSessionFromDb().catch(() => {});
   }
 
   private async initSessionFromDb(): Promise<void> {
@@ -178,7 +173,6 @@ class LiveCircadianSessionService {
    * If memory is empty (e.g. server was restarted mid-day), falls back to hydrating from liveScratchService.
    */
   public async getRecentDialogueTurns(limit: number = 16): Promise<SessionMessage[]> {
-    await this.initDbPromise;
     const sessionId = this.getCurrentLiveSessionId();
     let messages = memoryEngine.getRecentSessionMessages(sessionId, limit);
 
@@ -186,14 +180,9 @@ class LiveCircadianSessionService {
       // Server may have just booted mid-day. Hydrate recent scratch turns from last 18 hours
       try {
         const scratchTurns = await liveScratchService.getRecentScratchTurns(18);
-        const nowIST = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-        const cycleStart = new Date(nowIST);
-        if (nowIST.getHours() < 3) cycleStart.setDate(cycleStart.getDate() - 1);
-        cycleStart.setHours(3, 0, 0, 0);
-        const cycleStartMs = cycleStart.getTime();
-
+        const dayPrefix = this.activeCycleId;
         const matching = scratchTurns.filter((t) => {
-          return t.sessionId === sessionId || (t.timestamp || 0) >= cycleStartMs;
+          return t.sessionId === sessionId || (t.spokenTimeIST && t.spokenTimeIST.includes(dayPrefix));
         });
 
         if (matching.length > 0) {
@@ -203,10 +192,6 @@ class LiveCircadianSessionService {
             timestamp: t.timestamp,
             timeStr: t.spokenTimeIST,
           }));
-          // Re-hydrate RAM session so subsequent reads are instant (without re-writing to Firestore)
-          for (const m of messages) {
-            memoryEngine.recordMessage(sessionId, m.sender, m.text, false);
-          }
         }
       } catch (err) {
         console.warn("[LiveCircadianSession] Fallback hydration warning:", err);

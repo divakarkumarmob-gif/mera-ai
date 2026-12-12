@@ -1,4 +1,4 @@
-import { db } from "./firebaseAdmin";
+import { getFirestore } from "firebase-admin/firestore";
 
 export type BossDirectiveType = "word_replacement" | "behavior_rule" | "strict_order";
 
@@ -23,7 +23,7 @@ class BossDirectivesService {
   private loadPromise: Promise<void> | null = null;
 
   private getCollection() {
-    return db.collection(COLLECTION_NAME);
+    return getFirestore().collection(COLLECTION_NAME);
   }
 
   /**

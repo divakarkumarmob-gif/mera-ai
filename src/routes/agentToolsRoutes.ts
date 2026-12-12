@@ -116,16 +116,14 @@ export function createAgentToolsRouter(): Router {
     }
   });
 
-  const handleCodebaseCleanup = async (_req: any, res: any) => {
+  router.post("/api/code-agent/cleanup", async (_req, res) => {
     try {
       const result = await codeAgentService.runCodebaseCleanup();
       res.json({ ok: true, ...result });
     } catch (e: any) {
       res.status(500).json({ error: e?.message || "failed_to_cleanup" });
     }
-  };
-  router.post("/api/code-agent/cleanup", handleCodebaseCleanup);
-  router.post("/api/code-agent/clean", handleCodebaseCleanup);
+  });
 
   router.delete("/api/code-agent/request/:id", async (req, res) => {
     try {
@@ -236,36 +234,20 @@ export function createAgentToolsRouter(): Router {
 
   router.post("/api/ecommerce/order", async (req, res) => {
     try {
-      const {
-        productName,
-        price,
-        store,
-        productUrl,
-        imageUrl,
-        paymentMethod,
-        quantity,
-        shippingAddress,
-        customAddress,
-        recipientPhone,
-        customPhone,
-        customName,
-      } = req.body || {};
-      if (!productName || !price || !store) {
+      const { productName, price, store, productUrl, quantity, shippingAddress, recipientPhone } = req.body || {};
+      if (!productName || !price || !store || !productUrl) {
         return res.status(400).json({ ok: false, error: "Missing required order fields" });
       }
-      const qty = Math.max(1, Number(quantity) || 1);
-      const result = await ecommerceOrderService.createOrder({
+      const order = await ecommerceOrderService.createOrder({
         productName,
-        price: Number(price) * qty,
+        price: Number(price),
         store,
         productUrl,
-        imageUrl,
-        paymentMethod: paymentMethod === "ONLINE_UPI" ? "ONLINE_UPI" : "COD",
-        customAddress: customAddress || shippingAddress,
-        customPhone: customPhone || recipientPhone,
-        customName,
+        quantity: Number(quantity) || 1,
+        shippingAddress,
+        recipientPhone,
       });
-      res.json({ ok: result.success, ...result });
+      res.json({ ok: true, order });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Failed to create order" });
     }
@@ -283,9 +265,9 @@ export function createAgentToolsRouter(): Router {
   router.post("/api/ecommerce/orders/:id/paid", async (req, res) => {
     try {
       const { transactionRef } = req.body || {};
-      const result = await ecommerceOrderService.markOrderPaid(req.params.id, transactionRef);
-      if (!result.success) return res.status(404).json({ ok: false, error: result.message });
-      res.json({ ok: true, ...result });
+      const order = await ecommerceOrderService.markAsPaid(req.params.id, transactionRef);
+      if (!order) return res.status(404).json({ ok: false, error: "Order not found" });
+      res.json({ ok: true, order });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Failed to mark order as paid" });
     }
@@ -746,64 +728,6 @@ export function createAgentToolsRouter(): Router {
     }
   });
 
-  router.get("/api/gaming/freefire/copilot/config", (_req, res) => {
-    res.json({ ok: true, config: freeFireGamingService.getCoPilotConfig() });
-  });
-
-  router.post("/api/gaming/freefire/copilot/config", (req, res) => {
-    try {
-      const config = freeFireGamingService.updateCoPilotConfig(req.body || {});
-      res.json({ ok: true, config });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || "Failed to update co-pilot config" });
-    }
-  });
-
-  router.post("/api/gaming/freefire/copilot/pilot", (req, res) => {
-    try {
-      const pilot = req.body?.pilot === "friday" ? "friday" : "boss";
-      const result = freeFireGamingService.setPilot(pilot);
-      res.json({ ok: result.success, ...result });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || "Failed to switch pilot" });
-    }
-  });
-
-  router.post("/api/gaming/freefire/copilot/assist", async (req, res) => {
-    try {
-      const { assistType, gunType } = req.body || {};
-      if (!assistType) return res.status(400).json({ ok: false, error: "assistType is required" });
-      const result = await freeFireGamingService.triggerCoPilotAssist(assistType, gunType);
-      res.json({ ok: result.success, ...result });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || "Failed to trigger co-pilot assist" });
-    }
-  });
-
-  router.post("/api/gaming/freefire/action", async (req, res) => {
-    try {
-      const result = await freeFireGamingService.executeGameAction(req.body || {});
-      res.json({ ok: result.success, ...result });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || "Failed to execute game action" });
-    }
-  });
-
-  router.post("/api/gaming/freefire/post-match-report", async (req, res) => {
-    try {
-      const { playerTag, customRoomId, gameplayNotes, matchFramesBase64 } = req.body || {};
-      const report = await freeFireGamingService.generatePostMatchAnalysis({
-        playerTag,
-        customRoomId,
-        gameplayNotes,
-        matchFramesBase64,
-      });
-      res.json({ ok: true, report });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || "Failed to generate post-match report" });
-    }
-  });
-
   // ══════════════════════════════════════════════════════════════════════════
   // LOCATION & FAMILY TELEMETRY TRACKING
   // ══════════════════════════════════════════════════════════════════════════
@@ -975,7 +899,6 @@ export function createAgentToolsRouter(): Router {
     try {
       const country = String(req.query.country || "in");
       const category = req.query.category ? String(req.query.category) : undefined;
-      const count = req.query.count ? Number(req.query.count) : 10;
       const data = await newsService.getLatestNews(undefined, category, country, "en", count);
       res.json(data);
     } catch (e: any) {

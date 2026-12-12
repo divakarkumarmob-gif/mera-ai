@@ -68,9 +68,6 @@ class GirlfriendProfileService {
   private allowedUsers: Set<string> = new Set();
   private isInitialized = false;
   private intimacyCache: Map<string, IntimacyProfile> = new Map();
-  private isIntimacyHydrated = false;
-  private lastIntimacyHydrateAttemptAt = 0;
-  private intimacyHydratePromise: Promise<void> | null = null;
 
   constructor() {
     this.profilesCache.set(DEFAULT_GIRLFRIEND_PROFILE.id, DEFAULT_GIRLFRIEND_PROFILE);
@@ -1017,52 +1014,20 @@ ${customInstruction}
     return { jid, likes: [], kinks: [], limits: [], positions: [], petNames: [], lastSceneSummary: "", lastScene: null, sceneHistory: [], lastSceneAt: 0, sceneCount: 0, updatedAt: Date.now() };
   }
 
-  /** Hydrates all intimacy profiles into RAM once (shared by nudge scans & per-chat lookups). */
-  public async ensureIntimacyHydrated(): Promise<void> {
-    if (this.isIntimacyHydrated) return;
-    if (this.intimacyHydratePromise) return this.intimacyHydratePromise;
-    if (Date.now() - this.lastIntimacyHydrateAttemptAt < 60_000) return;
-
-    this.lastIntimacyHydrateAttemptAt = Date.now();
-    this.intimacyHydratePromise = (async () => {
-      try {
-        const snap = await db.collection(INTIMACY_COLLECTION).get();
-        for (const doc of snap.docs) {
-          if (this.intimacyCache.has(doc.id)) continue;
-          const p = { ...this.emptyIntimacy(doc.id), ...(doc.data() as any) } as IntimacyProfile;
-          this.decryptIntimacyInPlace(p);
-          this.intimacyCache.set(doc.id, p);
-        }
-        this.isIntimacyHydrated = true;
-      } catch (e) {
-        console.warn("[GirlfriendProfileService] Intimacy cache hydration failed:", (e as any)?.message || e);
-      } finally {
-        this.intimacyHydratePromise = null;
-      }
-    })();
-
-    return this.intimacyHydratePromise;
-  }
-
   public async getIntimacyProfile(jid: string): Promise<IntimacyProfile> {
     const key = String(jid || "default");
     const cached = this.intimacyCache.get(key);
     if (cached) return cached;
-    await this.ensureIntimacyHydrated();
-    const afterHydrate = this.intimacyCache.get(key);
-    if (afterHydrate) return afterHydrate;
-    if (!this.isIntimacyHydrated) {
-      try {
-        const snap = await db.collection(INTIMACY_COLLECTION).doc(key).get();
-        if (snap.exists) {
-          const data = { ...this.emptyIntimacy(key), ...(snap.data() as any) } as IntimacyProfile;
-          this.decryptIntimacyInPlace(data);
-          this.intimacyCache.set(key, data);
-          return data;
-        }
-      } catch (e) {
-        console.warn("[GirlfriendProfileService] Intimacy load failed:", (e as any)?.message || e);
+    try {
+      const snap = await db.collection(INTIMACY_COLLECTION).doc(key).get();
+      if (snap.exists) {
+        const data = { ...this.emptyIntimacy(key), ...(snap.data() as any) } as IntimacyProfile;
+        this.decryptIntimacyInPlace(data);
+        this.intimacyCache.set(key, data);
+        return data;
       }
+    } catch (e) {
+      console.warn("[GirlfriendProfileService] Intimacy load failed:", (e as any)?.message || e);
     }
     const fresh = this.emptyIntimacy(key);
     this.intimacyCache.set(key, fresh);
@@ -1240,17 +1205,24 @@ ${customInstruction}
     }
   }
 
-  private async filterIntimacyCandidates(
-    predicate: (p: IntimacyProfile, now: number, todayKey: string) => boolean
-  ): Promise<IntimacyProfile[]> {
+  /**
+   * Late-night nudge candidates: proven intimate chats (sceneCount > 0),
+   * not nudged tonight, quiet for 45+ minutes. One ping per night per chat max.
+   */
+  public async listIntimacyNudgeCandidates(): Promise<IntimacyProfile[]> {
     try {
-      await this.ensureIntimacyHydrated();
       const now = Date.now();
       const istStr = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
       const todayKey = new Date(istStr).toDateString();
+      const snap = await db.collection(INTIMACY_COLLECTION).get();
       const out: IntimacyProfile[] = [];
-      for (const p of this.intimacyCache.values()) {
-        if (predicate(p, now, todayKey)) out.push(p);
+      for (const doc of snap.docs) {
+        const p = { ...this.emptyIntimacy(doc.id), ...(doc.data() as any) } as IntimacyProfile;
+        this.decryptIntimacyInPlace(p);
+        if (!p.sceneCount || p.sceneCount <= 0) continue;
+        if (p.lastNightNudgeDate === todayKey) continue;
+        if (now - (p.updatedAt || 0) < 45 * 60 * 1000) continue; // actively chatting — don't interrupt
+        out.push(p);
       }
       return out;
     } catch {
@@ -1259,30 +1231,29 @@ ${customInstruction}
   }
 
   /**
-   * Late-night nudge candidates: proven intimate chats (sceneCount > 0),
-   * not nudged tonight, quiet for 45+ minutes. One ping per night per chat max.
-   */
-  public async listIntimacyNudgeCandidates(): Promise<IntimacyProfile[]> {
-    return this.filterIntimacyCandidates((p, now, todayKey) => {
-      if (!p.sceneCount || p.sceneCount <= 0) return false;
-      if (p.lastNightNudgeDate === todayKey) return false;
-      if (now - (p.updatedAt || 0) < 45 * 60 * 1000) return false; // actively chatting — don't interrupt
-      return true;
-    });
-  }
-
-  /**
    * Morning-after recap candidates: last night's scene (within 16h),
    * not recapped today. 08:00–09:30 IST window checked by caller.
    */
   public async listMorningRecapCandidates(): Promise<IntimacyProfile[]> {
-    return this.filterIntimacyCandidates((p, now, todayKey) => {
-      if (!p.sceneCount || p.sceneCount <= 0) return false;
-      if (p.lastMorningRecapDate === todayKey) return false;
-      if (!p.lastSceneAt || now - p.lastSceneAt > 16 * 60 * 60 * 1000) return false;
-      if (now - (p.updatedAt || 0) < 30 * 60 * 1000) return false; // chatting right now — don't interrupt
-      return true;
-    });
+    try {
+      const now = Date.now();
+      const istStr = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
+      const todayKey = new Date(istStr).toDateString();
+      const snap = await db.collection(INTIMACY_COLLECTION).get();
+      const out: IntimacyProfile[] = [];
+      for (const doc of snap.docs) {
+        const p = { ...this.emptyIntimacy(doc.id), ...(doc.data() as any) } as IntimacyProfile;
+        this.decryptIntimacyInPlace(p);
+        if (!p.sceneCount || p.sceneCount <= 0) continue;
+        if (p.lastMorningRecapDate === todayKey) continue;
+        if (!p.lastSceneAt || now - p.lastSceneAt > 16 * 60 * 60 * 1000) continue;
+        if (now - (p.updatedAt || 0) < 30 * 60 * 1000) continue; // chatting right now — don't interrupt
+        out.push(p);
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   public async markMorningRecapped(jid: string, dateKey: string): Promise<void> {

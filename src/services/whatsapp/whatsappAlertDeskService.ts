@@ -109,10 +109,6 @@ class WhatsAppAlertDeskService {
     return !!this.deskGroupJid && (this.deskGroupJid === jid || this.deskGroupJid.split("@")[0] === jid.split("@")[0]);
   }
 
-  public getDeskGroupJid(): string | null {
-    return this.deskGroupJid || process.env.WHATSAPP_ALERT_DESK_JID?.trim() || null;
-  }
-
   public registerBotSentId(id?: string | null): void {
     if (id) this.botSentMessageIds.add(id);
   }

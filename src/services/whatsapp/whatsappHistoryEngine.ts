@@ -874,13 +874,7 @@ export class WhatsAppHistoryEngine {
         const liveDetailed = baileysLiveStore.getLiveMessagesDetailed(targetLookupKey, limit, dateRange);
 
         if (liveDetailed) {
-          const displayName =
-            (targetContactName && targetContactName.toLowerCase() !== candidateName.toLowerCase() && !/^\d+$/.test(targetContactName)
-              ? targetContactName
-              : "") ||
-            liveDetailed.matchedChatName ||
-            targetContactName ||
-            candidateName;
+          const displayName = targetContactName || liveDetailed.matchedChatName || candidateName;
           const displayPhone = targetContactPhone || liveDetailed.matchedChatPhone || "";
           const phoneBadge = displayPhone && displayPhone !== "me" ? ` (+${displayPhone})` : "";
 
@@ -889,7 +883,7 @@ export class WhatsAppHistoryEngine {
             const msgs = liveDetailed.filteredMessages;
 
             const divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
-            let card = `📋 *WhatsApp Live Chat — ${displayName} ke Last ${msgs.length} Messages*\n${divider}\n`;
+            let card = `📋 *${displayName} ke Last ${msgs.length} Messages*\n${divider}\n`;
 
             let lastDayKey = "";
             for (const m of msgs) {
@@ -918,7 +912,7 @@ export class WhatsAppHistoryEngine {
               });
 
               const isMe = m.senderPhone === "me" || m.senderName.includes("DK") || m.senderName.includes("Boss");
-              const senderLabel = isMe ? "Aap (DK)" : displayName;
+              const senderLabel = isMe ? "Aap" : displayName;
 
               card += `\n${senderLabel} — _"${m.text.replace(/\n/g, " ")}"_ (${timeLabel})\n`;
             }

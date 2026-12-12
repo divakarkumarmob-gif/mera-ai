@@ -1,6 +1,5 @@
 import { db } from "./firebaseAdmin";
 import { toolsEngine } from "./toolsEngine";
-import { formatIstTime, notifyBossOnWhatsAppAndTelegram, parseIstNaturalTime } from "./crossChannelNotifyService";
 
 export interface CalendarEventItem {
   id: string;
@@ -17,63 +16,78 @@ export interface CalendarEventItem {
 const calendarCollection = () => db.collection("calendar_events");
 
 class CalendarEventService {
-  // In-memory cache & hydration state so repeated prompt builds never burn Firestore reads
+  // In-memory fallback cache in case Firestore is offline or uninitialized
   private inMemoryEvents: Map<string, CalendarEventItem> = new Map();
-  private isEventsHydrated = false;
-  private lastEventsHydrateAttemptAt = 0;
-  private eventsHydratePromise: Promise<void> | null = null;
 
   /**
-   * Intelligently parses conversational or structured time strings into a valid future IST timestamp.
+   * Intelligently parses conversational or structured time strings into a valid future timestamp.
    */
   private parseTimeStringToTimestamp(timeStr: string): number {
-    return parseIstNaturalTime(timeStr, { defaultFallbackMinutes: 120 });
-  }
+    const now = Date.now();
+    const str = (timeStr || "").toLowerCase().trim();
 
-  private async ensureEventsHydrated(): Promise<void> {
-    if (this.isEventsHydrated) return;
-    if (this.eventsHydratePromise) return this.eventsHydratePromise;
-    if (Date.now() - this.lastEventsHydrateAttemptAt < 60_000) return;
-
-    this.lastEventsHydrateAttemptAt = Date.now();
-    this.eventsHydratePromise = (async () => {
-      try {
-        const snap = await calendarCollection()
-          .where("isCompleted", "==", false)
-          .get();
-        snap.docs.forEach((d) => {
-          const item = d.data() as CalendarEventItem;
-          this.inMemoryEvents.set(item.id || d.id, { ...item, id: item.id || d.id });
-        });
-        this.isEventsHydrated = true;
-      } catch (err: any) {
-        console.warn("[CalendarEvent] Firestore fetch error, using in-memory store:", err?.message || err);
-      } finally {
-        this.eventsHydratePromise = null;
+    // 1. Relative minutes: "in 20 mins", "20 minute baad", "20m"
+    const minMatch = str.match(/(\d+)\s*(?:min|mins|minute|minutes|m\b)/i);
+    if (minMatch) {
+      const minutes = parseInt(minMatch[1], 10);
+      if (!isNaN(minutes) && minutes > 0) {
+        return now + minutes * 60 * 1000;
       }
-    })();
+    }
 
-    return this.eventsHydratePromise;
+    // 2. Relative hours: "in 2 hours", "1 ghante baad", "3h"
+    const hourMatch = str.match(/(\d+)\s*(?:hour|hours|hr|hrs|ghanta|ghante|h\b)/i);
+    if (hourMatch) {
+      const hours = parseInt(hourMatch[1], 10);
+      if (!isNaN(hours) && hours > 0) {
+        return now + hours * 60 * 60 * 1000;
+      }
+    }
+
+    // 3. Absolute clock time: "at 5:30 PM", "5 pm", "10:00 am", "18:00"
+    const clockMatch = str.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+    if (clockMatch) {
+      let hours = parseInt(clockMatch[1], 10);
+      const minutes = clockMatch[2] ? parseInt(clockMatch[2], 10) : 0;
+      const meridiem = clockMatch[3] ? clockMatch[3].toLowerCase() : null;
+
+      if (meridiem === "pm" && hours < 12) hours += 12;
+      if (meridiem === "am" && hours === 12) hours = 0;
+
+      const dateObj = new Date(now);
+      if (str.includes("tomorrow") || str.includes("kal")) {
+        dateObj.setDate(dateObj.getDate() + 1);
+      }
+      dateObj.setHours(hours, minutes, 0, 0);
+
+      // If scheduled time has already passed today and no tomorrow specified, schedule for tomorrow
+      if (dateObj.getTime() <= now && !str.includes("tomorrow") && !str.includes("kal")) {
+        dateObj.setDate(dateObj.getDate() + 1);
+      }
+
+      return dateObj.getTime();
+    }
+
+    // Default fallback: 2 hours from now
+    return now + 2 * 60 * 60 * 1000;
   }
 
   /**
-   * Schedules a meeting or calendar event with automatic proactive reminder + cross-channel sync.
+   * Schedules a meeting or calendar event with automatic proactive reminder.
    */
   public async scheduleMeeting(
     title: string,
     timeString: string,
     durationMinutes = 30,
-    locationOrLink?: string,
-    sourceChannel?: "live_voice" | "whatsapp" | "telegram"
+    locationOrLink?: string
   ): Promise<{ success: boolean; event: CalendarEventItem; message: string }> {
     const now = Date.now();
     const id = "evt_" + Math.random().toString(36).substring(2, 9);
     const cleanTitle = (title || "Meeting").trim();
-    const rawTime = (timeString || "Soon").trim();
+    const cleanTime = (timeString || "Soon").trim();
 
-    // Intelligently parse event timestamp in IST
-    const eventTimestamp = this.parseTimeStringToTimestamp(rawTime);
-    const cleanTime = rawTime.toLowerCase() === "soon" ? formatIstTime(eventTimestamp) : rawTime;
+    // Intelligently parse event timestamp
+    const eventTimestamp = this.parseTimeStringToTimestamp(cleanTime);
     const diffMinutes = Math.max(1, Math.round((eventTimestamp - now) / 60000));
 
     const event: CalendarEventItem = {
@@ -97,7 +111,7 @@ class CalendarEventService {
       console.warn("[CalendarEvent] Firestore save warning (using memory cache):", e?.message || e);
     }
 
-    // Proactively register reminder with reminder engine (10 mins before meeting)
+    // Proactively register reminder with reminder engine
     try {
       const reminderOffsetMinutes = Math.max(1, diffMinutes - 10);
       await toolsEngine.addReminder(
@@ -107,29 +121,6 @@ class CalendarEventService {
       );
     } catch (remErr) {
       console.warn("[CalendarEvent] Could not schedule auto-reminder:", remErr);
-    }
-
-    // Cross-channel broadcast so Live, WA, and TG all know immediately
-    if (sourceChannel) {
-      const sourceLabel =
-        sourceChannel === "live_voice" ? "Live Voice" : sourceChannel === "whatsapp" ? "WhatsApp" : "Telegram";
-      const notifyMsg = `📅 *Meeting Scheduled (${sourceLabel}):*\n📌 *${cleanTitle}*\n🕒 *Time:* ${cleanTime} (${durationMinutes} mins)${event.locationOrLink ? `\n📍 *Where:* ${event.locationOrLink}` : ""}`;
-      notifyBossOnWhatsAppAndTelegram(notifyMsg, {
-        skipWhatsApp: sourceChannel === "whatsapp",
-        skipTelegram: sourceChannel === "telegram",
-      }).catch((notifyErr: any) => {
-        console.warn("[CalendarEvent] Cross-channel notify warning:", notifyErr?.message || notifyErr);
-      });
-
-      import("./unifiedMemoryService")
-        .then(({ unifiedMemoryService }) =>
-          unifiedMemoryService.recordCrossChannelTurn(
-            sourceChannel,
-            "Friday",
-            `Scheduled meeting "${cleanTitle}" for ${cleanTime} (${durationMinutes} mins)`
-          )
-        )
-        .catch(() => {});
     }
 
     const message = `Boss, meeting schedule ho gayi: "${cleanTitle}" [Time: ${cleanTime}, Duration: ${durationMinutes} mins]! Main meeting se pehle aapko alert de dungi.`;
@@ -142,13 +133,28 @@ class CalendarEventService {
   }
 
   /**
-   * Returns all upcoming non-completed meetings sorted by timestamp (RAM cached).
+   * Returns all upcoming non-completed meetings sorted by timestamp.
    */
   public async getUpcomingMeetings(): Promise<{ success: boolean; events: CalendarEventItem[]; message: string }> {
-    await this.ensureEventsHydrated();
-    const events = Array.from(this.inMemoryEvents.values())
-      .filter((e) => !e.isCompleted)
-      .sort((a, b) => (a.eventTimestamp || 0) - (b.eventTimestamp || 0));
+    let events: CalendarEventItem[] = [];
+
+    try {
+      const snap = await calendarCollection()
+        .where("isCompleted", "==", false)
+        .get();
+
+      events = snap.docs
+        .map((d) => d.data() as CalendarEventItem)
+        .sort((a, b) => (a.eventTimestamp || 0) - (b.eventTimestamp || 0));
+    } catch (err: any) {
+      console.warn("[CalendarEvent] Firestore fetch error, using in-memory store:", err?.message || err);
+      events = Array.from(this.inMemoryEvents.values())
+        .filter((e) => !e.isCompleted)
+        .sort((a, b) => a.eventTimestamp - b.eventTimestamp);
+    }
+
+    // Sync to memory cache
+    events.forEach((e) => this.inMemoryEvents.set(e.id, e));
 
     if (events.length === 0) {
       return {

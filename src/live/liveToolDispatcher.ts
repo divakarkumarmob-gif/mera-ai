@@ -80,7 +80,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       status: task.status,
                       message: `Boss, '${task.name}' background me start kar diya hai! Jaise hi complete hoga main aapko bata dungi.`,
                     };
-                    safeSend(JSON.stringify({ type: "background_task_started", task }));
+                    clientWs.send(JSON.stringify({ type: "background_task_started", task }));
                   } catch (e: any) {
                     result = { success: false, message: `Could not start background task: ${e?.message || e}` };
                   }
@@ -130,7 +130,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                   const fact = `Rule/Skill: "${skillName}" -> ${ruleInstruction}${triggerPhrase ? ` (When: ${triggerPhrase})` : ""}`;
                   await memoryEngine.addPersonalVaultFact("custom_skill", fact);
                   result = { success: true, message: `Skill "${skillName}" successfully integrated into Friday's brain!` };
-                  safeSend(JSON.stringify({ type: "skill_added", skill: { skillName, ruleInstruction } }));
+                  clientWs.send(JSON.stringify({ type: "skill_added", skill: { skillName, ruleInstruction } }));
                 } else if (call.name === "freefire_connect_device") {
                   const { ip, port, pairingCode, pairingPort } = call.args || {};
                   if (!ip) {
@@ -199,7 +199,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     message: genRes.message,
                   };
                   if (genRes.success) {
-                    safeSend(
+                    clientWs.send(
                       JSON.stringify({
                         type: "image_generated",
                         prompt: genRes.prompt,
@@ -212,7 +212,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       })
                     );
                     if (genRes.whatsappSent) {
-                      safeSend(
+                      clientWs.send(
                         JSON.stringify({
                           type: "photo_sent_whatsapp",
                           recipient: genRes.recipient,
@@ -295,7 +295,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     result = { success: false, error: "No recognized actions found." };
                   } else {
                     try {
-                      safeSend(JSON.stringify({
+                      clientWs.send(JSON.stringify({
                         type: "avatar_action",
                         action: validSequence[0],
                         sequence: validSequence
@@ -364,7 +364,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                   const sendRes = await toolsEngine.sendPhotoToWhatsApp(contactNameOrPhone || "boss", "last_generated", caption);
                   result = sendRes;
                   if (sendRes.success) {
-                    safeSend(
+                    clientWs.send(
                       JSON.stringify({
                         type: "photo_sent_whatsapp",
                         recipient: sendRes.recipient,
@@ -388,7 +388,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     message: editRes.message,
                   };
                   if (editRes.success) {
-                    safeSend(
+                    clientWs.send(
                       JSON.stringify({
                         type: "image_generated",
                         prompt: editRes.prompt,
@@ -401,7 +401,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       })
                     );
                     if (editRes.whatsappSent) {
-                      safeSend(
+                      clientWs.send(
                         JSON.stringify({
                           type: "photo_sent_whatsapp",
                           recipient: editRes.recipient,
@@ -423,7 +423,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     message: photoStatus.message,
                   };
                   if (photoStatus.hasPhoto && photoStatus.imageUrl) {
-                    safeSend(
+                    clientWs.send(
                       JSON.stringify({
                         type: "image_generated",
                         prompt: photoStatus.prompt,
@@ -440,14 +440,14 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                   const { contactName, phoneNumber, relation } = call.args || {};
                   const entry = await contactsService.saveContact(contactName, phoneNumber, relation);
                   result = { success: true, message: `Contact "${contactName}" (+${entry.phone}) successfully saved to DK's contacts book!` };
-                  safeSend(JSON.stringify({ type: "contact_saved", contact: entry }));
+                  clientWs.send(JSON.stringify({ type: "contact_saved", contact: entry }));
                 } else if (call.name === "delete_contact") {
                   const { contactNameOrPhone } = call.args || {};
                   const delRes = await contactsService.deleteContact(contactNameOrPhone);
                   result = delRes.deleted
                     ? { success: true, message: `Contact "${delRes.name}" (+${delRes.phone}) has been deleted from DK's contacts book.` }
                     : { success: false, message: `No matching contact found for "${contactNameOrPhone}" — nothing was deleted.` };
-                  safeSend(JSON.stringify({ type: "contact_deleted", ...result }));
+                  clientWs.send(JSON.stringify({ type: "contact_deleted", ...result }));
                 } else if (call.name === "send_whatsapp_to_contact" || call.name === "send_whatsapp_message") {
                   const { contactNameOrPhone, target, phone, to, messageText, message, text, channel } = call.args || {};
                   const contactTarget = contactNameOrPhone || target || phone || to;
@@ -478,12 +478,12 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     messageText: finalMessageText,
                     message: sendRes.message,
                   };
-                  safeSend(JSON.stringify({ type: "whatsapp_contact_sent", ...result }));
+                  clientWs.send(JSON.stringify({ type: "whatsapp_contact_sent", ...result }));
                 } else if (call.name === "set_primary_whatsapp_channel") {
                   const { channel } = call.args || {};
                   const setRes = await setPrimaryWhatsAppChannel(channel);
                   result = setRes;
-                  safeSend(JSON.stringify({ type: "primary_whatsapp_channel_updated", channel: setRes.channel, message: setRes.message }));
+                  clientWs.send(JSON.stringify({ type: "primary_whatsapp_channel_updated", channel: setRes.channel, message: setRes.message }));
                 } else if (call.name === "get_primary_whatsapp_channel") {
                   const currentChannel = await getPrimaryWhatsAppChannel();
                   const channelLabel = currentChannel === "baileys" ? "WhatsApp (Baileys Dedicated Bot)" : "Auto (Baileys Bot)";
@@ -497,7 +497,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                   try {
                     const code = await whatsappBotService.requestPairingCode(phoneNumber);
                     result = { success: true, pairingCode: code, message: `Pairing Code generated: ${code}. Link it in WhatsApp -> Linked Devices.` };
-                    safeSend(JSON.stringify({ type: "pairing_code_ready", pairingCode: code }));
+                    clientWs.send(JSON.stringify({ type: "pairing_code_ready", pairingCode: code }));
                   } catch (e: any) {
                     result = { success: false, message: `Failed to generate pairing code: ${e?.message || e}` };
                   }
@@ -505,12 +505,12 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                   const { frontierCognitionService } = await import("../services/frontierCognitionService");
                   const res = await frontierCognitionService.checkAndDispatchProactiveCheckins();
                   result = res;
-                  safeSend(JSON.stringify({ type: "proactive_checkin_triggered", ...res }));
+                  clientWs.send(JSON.stringify({ type: "proactive_checkin_triggered", ...res }));
                 } else if (call.name === "trigger_night_dream_consolidation") {
                   const { frontierCognitionService } = await import("../services/frontierCognitionService");
                   const ledger = await frontierCognitionService.runNightDreamConsolidation();
                   result = { success: true, ledger };
-                  safeSend(JSON.stringify({ type: "dream_consolidation_complete", ledger }));
+                  clientWs.send(JSON.stringify({ type: "dream_consolidation_complete", ledger }));
                 } else if (call.name === "teach_friday_lesson") {
                   const { situationTrigger, taughtReaction, idealSampleResponse, category } = call.args || {};
                   const { fridayChildTrainingService } = await import("../services/fridayChildTrainingService");
@@ -523,13 +523,13 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     lesson,
                     message: `Boss, maine ye sikh liya: Jab "${lesson.situationTrigger}", tab "${lesson.taughtReaction}" karna hai.`,
                   };
-                  safeSend(JSON.stringify({ type: "training_lesson_saved", lesson }));
+                  clientWs.send(JSON.stringify({ type: "training_lesson_saved", lesson }));
                 } else if (call.name === "correct_friday_behavior") {
                   const { correctionText } = call.args || {};
                   const { fridayChildTrainingService } = await import("../services/fridayChildTrainingService");
                   const res = await fridayChildTrainingService.correctPreviousMistake(correctionText);
                   result = res;
-                  safeSend(JSON.stringify({ type: "training_correction_applied", ...res }));
+                  clientWs.send(JSON.stringify({ type: "training_correction_applied", ...res }));
                 } else if (call.name === "list_taught_lessons") {
                   const { fridayChildTrainingService } = await import("../services/fridayChildTrainingService");
                   const lessons = await fridayChildTrainingService.getAllLessons();
@@ -539,7 +539,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     lessons,
                     message: `Found ${lessons.length} learned lessons.`,
                   };
-                  safeSend(JSON.stringify({ type: "training_lessons_list", lessons }));
+                  clientWs.send(JSON.stringify({ type: "training_lessons_list", lessons }));
                 } else if (call.name === "add_boss_directive") {
                   const { ruleText, targetWord, replacementWord, type } = call.args || {};
                   const { bossDirectivesService } = await import("../services/bossDirectivesService");
@@ -555,13 +555,13 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       ? `Boss, rule saved: "${directive.targetWord}" ko strictly "${directive.replacementWord}" bola jayega.`
                       : `Boss, directive saved: "${directive.rule}".`,
                   };
-                  safeSend(JSON.stringify({ type: "boss_directive_saved", directive }));
+                  clientWs.send(JSON.stringify({ type: "boss_directive_saved", directive }));
                 } else if (call.name === "remove_boss_directive") {
                   const { queryOrKeyword } = call.args || {};
                   const { bossDirectivesService } = await import("../services/bossDirectivesService");
                   const remRes = await bossDirectivesService.removeDirective(queryOrKeyword);
                   result = remRes;
-                  safeSend(JSON.stringify({ type: "boss_directive_removed", ...remRes }));
+                  clientWs.send(JSON.stringify({ type: "boss_directive_removed", ...remRes }));
                 } else if (call.name === "list_boss_directives") {
                   const { bossDirectivesService } = await import("../services/bossDirectivesService");
                   const directives = await bossDirectivesService.getActiveDirectives();
@@ -571,17 +571,17 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     directives,
                     message: `Found ${directives.length} active directives.`,
                   };
-                  safeSend(JSON.stringify({ type: "boss_directives_list", directives }));
+                  clientWs.send(JSON.stringify({ type: "boss_directives_list", directives }));
                 } else if (call.name === "set_reminder") {
                   const { title, timeString, durationMinutes } = call.args || {};
-                  const reminder = await toolsEngine.addReminder(title, timeString, durationMinutes, "live_voice");
-                  result = { success: true, message: `Reminder set: "${reminder.title}" for ${reminder.timeString} (notified on WhatsApp & Telegram)` };
-                  safeSend(JSON.stringify({ type: "reminder_created", reminder }));
+                  const reminder = await toolsEngine.addReminder(title, timeString, durationMinutes);
+                  result = { success: true, message: `Reminder set: "${title}" for ${timeString || `${durationMinutes}m`}` };
+                  clientWs.send(JSON.stringify({ type: "reminder_created", reminder }));
                 } else if (call.name === "save_quick_note") {
                   const { title, content } = call.args || {};
                   const note = await toolsEngine.addNote(title, content);
                   result = { success: true, message: `Note "${title}" saved to DK's notebook.` };
-                  safeSend(JSON.stringify({ type: "note_saved", note }));
+                  clientWs.send(JSON.stringify({ type: "note_saved", note }));
                 } else if (call.name === "get_whatsapp_latest_media") {
                   const { query } = call.args || {};
                   try {
@@ -672,7 +672,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                         instruction: "Read summary naturally. For unknown contacts say 'Boss, unknown number hai'. For multiple messages say count and ask if user wants last message or from beginning. For media clearly say what type was sent.",
                       };
                     }
-                    safeSend(JSON.stringify({ type: "whatsapp_messages_read", count: msgs.length }));
+                    clientWs.send(JSON.stringify({ type: "whatsapp_messages_read", count: msgs.length }));
                   } catch (e: any) {
                     result = { success: false, message: `Could not fetch messages: ${e?.message || e}` };
                   }
@@ -690,7 +690,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       summary: convRes.summary,
                       instruction: "Read the conversation breakdown naturally to Boss. Detail who sent what message, what Friday auto-replied, and what Boss replied."
                     };
-                    safeSend(JSON.stringify({ type: "whatsapp_conversation_history_fetched", contact: contactNameOrPhone, count: convRes.count }));
+                    clientWs.send(JSON.stringify({ type: "whatsapp_conversation_history_fetched", contact: contactNameOrPhone, count: convRes.count }));
                   } catch (e: any) {
                     result = { success: false, message: `Could not fetch conversation history: ${e?.message || e}` };
                   }
@@ -708,7 +708,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       summary: unkRes.summary,
                       instruction: "Inform Boss about any unknown numbers/strangers that messaged, what they asked, and what Friday replied."
                     };
-                    safeSend(JSON.stringify({ type: "whatsapp_unknown_senders_fetched", count: unkRes.count }));
+                    clientWs.send(JSON.stringify({ type: "whatsapp_unknown_senders_fetched", count: unkRes.count }));
                   } catch (e: any) {
                     result = { success: false, message: `Could not fetch unknown senders digest: ${e?.message || e}` };
                   }
@@ -721,7 +721,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     );
                     result = limitRes;
                     if (limitRes.success) {
-                      safeSend(JSON.stringify({ type: "whatsapp_reply_limit_set", contact: contactNameOrPhone, newLimit }));
+                      clientWs.send(JSON.stringify({ type: "whatsapp_reply_limit_set", contact: contactNameOrPhone, newLimit }));
                     }
                   } catch (e: any) {
                     result = { success: false, message: `Could not set reply limit: ${e?.message || e}` };
@@ -734,7 +734,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     } else {
                       const entry = await dailyUpdateService.appendUpdate(String(updateText).trim());
                       result = { success: true, message: "Update saved for today.", dateStr: entry.dateStr };
-                      safeSend(JSON.stringify({ type: "daily_update_saved", dateStr: entry.dateStr }));
+                      clientWs.send(JSON.stringify({ type: "daily_update_saved", dateStr: entry.dateStr }));
                     }
                   } catch (e: any) {
                     result = { success: false, message: `Could not save update: ${e?.message || e}` };
@@ -1509,7 +1509,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                         type: 'play_youtube_music',
                         track: ytMusicRes,
                       });
-                      try { safeSend(payload); } catch {}
+                      try { clientWs.send(payload); } catch {}
                       for (const client of connectedClients) {
                         if (client !== clientWs && client.readyState === 1) {
                           try { client.send(payload); } catch {}
@@ -1551,7 +1551,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                         quality: result.quality,
                         durationSec: result.durationSec,
                       });
-                      try { safeSend(payload); } catch {}
+                      try { clientWs.send(payload); } catch {}
                       for (const client of connectedClients) {
                         if (client !== clientWs && client.readyState === 1) {
                           try { client.send(payload); } catch {}
@@ -1569,7 +1569,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     state: true,
                     modelId: modelId ? String(modelId) : 'arc_reactor',
                   });
-                  try { safeSend(payload); } catch {}
+                  try { clientWs.send(payload); } catch {}
                   for (const client of connectedClients) {
                     if (client !== clientWs && client.readyState === 1) {
                       try { client.send(payload); } catch {}
@@ -1594,7 +1594,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       songClue ? String(songClue) : undefined
                     );
                     if (result.success && result.identifiedSong) {
-                      safeSend(JSON.stringify({
+                      clientWs.send(JSON.stringify({
                         type: 'song_identified',
                         song: result.identifiedSong,
                         mode: 'live_playing_song',
@@ -1611,7 +1611,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       artistHint ? String(artistHint) : undefined
                     );
                     if (result.success && result.identifiedSong) {
-                      safeSend(JSON.stringify({
+                      clientWs.send(JSON.stringify({
                         type: 'song_identified',
                         song: result.identifiedSong,
                         mode: 'humming_melody',
@@ -1637,7 +1637,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                   const { topic } = call.args || {};
                   try {
                     result = await toolsEngine.executeDeepResearch(String(topic || ""));
-                    safeSend(JSON.stringify({
+                    clientWs.send(JSON.stringify({
                       type: 'deep_research_result',
                       report: result,
                     }));
@@ -1699,8 +1699,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       String(title || "Meeting"),
                       String(timeString || "Soon"),
                       durationMinutes ? Number(durationMinutes) : 30,
-                      locationOrLink ? String(locationOrLink) : undefined,
-                      "live_voice"
+                      locationOrLink ? String(locationOrLink) : undefined
                     );
                   } catch (e: any) {
                     result = { success: false, message: `Meeting schedule fail hui: ${e?.message || e}` };
@@ -1867,7 +1866,7 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                       goalTitle ? String(goalTitle) : undefined
                     );
                     if (result.lofiStreamUrl) {
-                      safeSend(JSON.stringify({
+                      clientWs.send(JSON.stringify({
                         type: 'play_music',
                         trackName: `Focus Mode Lo-Fi Beats (${result.goalTitle})`,
                         artistName: "Friday Productivity Lo-Fi",
@@ -3276,7 +3275,7 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                     result = locationResult;
                     // Send location data to client dashboard
                     if (locationResult.success && locationResult.lat && locationResult.lon) {
-                      safeSend(JSON.stringify({
+                      clientWs.send(JSON.stringify({
                         type: "family_device_location",
                         label: locationResult.label,
                         lat: locationResult.lat,
@@ -3297,65 +3296,6 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                     result = listResult;
                   } catch (e: any) {
                     result = { success: false, message: `Device list failed: ${e?.message || e}` };
-                  }
-                } else if (call.name === "get_latest_cross_channel_activity") {
-                  try {
-                    const { unifiedMemoryService } = await import("../services/unifiedMemoryService");
-                    const { calendarEventService } = await import("../services/calendarEventService");
-                    const channelFilter = String(call.args?.channelFilter || "all").toLowerCase();
-                    const limit = Math.min(Math.max(Number(call.args?.limit) || 10, 1), 25);
-
-                    const [timelineAll, meetingsRes, remindersAll, latestFacts] = await Promise.all([
-                      Promise.resolve(unifiedMemoryService.getCrossChannelTimeline(25)),
-                      calendarEventService.getUpcomingMeetings().catch(() => ({ events: [] as any[] })),
-                      toolsEngine.getReminders().catch(() => [] as any[]),
-                      unifiedMemoryService.listAllFacts().catch(() => []),
-                    ]);
-
-                    const filteredTimeline = (
-                      channelFilter === "all"
-                        ? timelineAll
-                        : timelineAll.filter((t) => t.channel === channelFilter)
-                    ).slice(-limit);
-                    const upcomingMeetings = (meetingsRes as any)?.events || [];
-                    const activeAlarms = (remindersAll as any[]).filter((r) => !r.isCompleted);
-
-                    result = {
-                      success: true,
-                      recentActivity: filteredTimeline.map((t) => ({
-                        channel: t.channel,
-                        speaker: t.speaker,
-                        time: t.timeStr,
-                        text: t.text,
-                      })),
-                      upcomingMeetings: upcomingMeetings.map((m: any) => ({
-                        title: m.title,
-                        time: m.timeString,
-                        durationMinutes: m.durationMinutes,
-                      })),
-                      activeAlarms: activeAlarms.map((r: any) => ({
-                        title: r.title,
-                        time: r.timeString,
-                      })),
-                      latestFacts: latestFacts.slice(0, 6).map((f: any) => f.fact),
-                      summary:
-                        `Cross-channel live snapshot (${channelFilter}): ` +
-                        `${filteredTimeline.length} recent turns, ${upcomingMeetings.length} upcoming meetings, ${activeAlarms.length} active alarms/reminders.`,
-                    };
-                  } catch (e: any) {
-                    result = { success: false, message: `Cross-channel activity fetch failed: ${e?.message || e}` };
-                  }
-                } else if (call.name === "get_entity_dossier") {
-                  try {
-                    const { entityDossierService } = await import("../services/entityDossierService");
-                    const dossier = await entityDossierService.getEntityDossier(String(call.args?.entityName || ""));
-                    result = {
-                      success: dossier.found,
-                      dossier,
-                      message: dossier.formattedCard,
-                    };
-                  } catch (e: any) {
-                    result = { success: false, message: `Entity dossier fetch failed: ${e?.message || e}` };
                   }
                 }
 

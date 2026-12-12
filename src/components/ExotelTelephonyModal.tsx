@@ -22,7 +22,6 @@ import {
   MessageSquare,
   Key,
 } from 'lucide-react';
-import { getApiUrl } from '@/utils/api';
 
 interface ExotelTelephonyModalProps {
   isOpen: boolean;
@@ -141,10 +140,8 @@ export const ExotelTelephonyModal: React.FC<ExotelTelephonyModalProps> = ({ isOp
   };
 
   const getWebhookUrl = () => {
-    const resolved = getApiUrl('/api/exotel/incoming-call');
-    if (resolved.startsWith('http')) return resolved;
     if (typeof window !== 'undefined') {
-      return `${window.location.origin}${resolved}`;
+      return `${window.location.origin}/api/exotel/incoming-call`;
     }
     return 'http://localhost:3000/api/exotel/incoming-call';
   };

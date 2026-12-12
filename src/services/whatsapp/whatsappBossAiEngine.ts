@@ -3,11 +3,6 @@ import { QuotedMessageContext } from "./whatsappTypes";
 import { whatsappHistoryEngine } from "./whatsappHistoryEngine";
 import { fridayModeService, UNCENSORED_SAFETY_SETTINGS } from "../fridayModeService";
 import { geminiKeyPoolService } from "../geminiKeyPoolService";
-import {
-  buildGeminiChatHistory,
-  executeParallelGeminiFunctionCalls,
-  summarizeParallelToolResults,
-} from "../../utils/geminiHistoryHelper";
 
 export interface ActiveBossChatSession {
   chat: any;
@@ -189,21 +184,11 @@ export class WhatsAppBossAiEngine {
       }
     }
 
-    // Background Auto-Fact Observation & Cross-Channel Sync
+    // Background Auto-Fact Observation (Mem0 / ChatGPT style)
     const { unifiedMemoryService } = await import("../unifiedMemoryService");
     unifiedMemoryService.observeAndExtractFacts("Boss DK", messageText, "whatsapp", true);
-    unifiedMemoryService.recordCrossChannelTurn("whatsapp", "Boss", messageText);
 
-    const recentBossMsgs = await whatsappHistoryEngine.getRecentBossContext(replyJid, 30);
-    import("../aiAdvancedLearningService")
-      .then(({ aiAdvancedLearningService }) =>
-        aiAdvancedLearningService.observeAndLearnBossCorrection(
-          messageText,
-          recentBossMsgs.find((m) => m.senderPhone === "bot")?.text || quotedMessage?.text,
-          "whatsapp"
-        )
-      )
-      .catch(() => {});
+    const recentBossMsgs = await whatsappHistoryEngine.getRecentBossContext(replyJid, 15);
 
     // ── Truth Verification & Fact-Checker Engine Fast-Path ──
     const { truthVerificationCheckerEngine } = await import("../truthVerificationCheckerEngine");
@@ -267,35 +252,218 @@ export class WhatsAppBossAiEngine {
 
     const { memoryEngine } = await import("../memoryEngine");
     const { humanComprehensionEngine } = await import("../humanComprehensionEngine");
+    const { circadianEnergyEngine } = await import("../circadianEnergyEngine");
+    const { personalOpinionsEngine } = await import("../personalOpinionsEngine");
+    const { insideJokesService } = await import("../insideJokesService");
+    const { storyContinuityEngine } = await import("../storyContinuityEngine");
+    const { dialogStackService } = await import("../dialogStackService");
+    const { adaptivePersonaEngine } = await import("../adaptivePersonaEngine");
+    const { autonomousInitiativeEngine } = await import("../autonomousInitiativeEngine");
+    const { multimodalCoPresenceEngine } = await import("../multimodalCoPresenceEngine");
+    const { selfEvolutionEngine } = await import("../selfEvolutionEngine");
+
+    const cognitivePass = humanComprehensionEngine.performCognitivePrePass(messageText, {
+      isOwner: true,
+      quotedText: quotedMessage?.text,
+      quotedPhone: quotedMessage?.senderPhone,
+      recentMessages: recentBossMsgs.slice(-4).map((m) => m.text),
+    });
+
     const { aiAdvancedLearningService } = await import("../aiAdvancedLearningService");
+    const { frontierCognitionService } = await import("../frontierCognitionService");
+    const { syntheticSelfGymEngine } = await import("../syntheticSelfGymEngine");
+    const { semanticKnowledgeGraphEngine } = await import("../semanticKnowledgeGraphEngine");
+    const { multiAgentCouncilEngine } = await import("../multiAgentCouncilEngine");
+    const { ghostWorkerEngine } = await import("../ghostWorkerEngine");
+    const { predictiveWorldTwinEngine } = await import("../predictiveWorldTwinEngine");
+
+    const rlhfContext = await aiAdvancedLearningService.compileRlhfPrompt();
+    const goldenStandardsContext = await aiAdvancedLearningService.compileGoldenStandardsPrompt();
+    const bossStyleContext = await aiAdvancedLearningService.compileBossStylePrompt();
+    const affinityContext = await frontierCognitionService.compileAffinityPrompt("boss_dk", "Boss DK");
+    const realizationsContext = await frontierCognitionService.compileRealizationsPrompt();
+    const moodContext = frontierCognitionService.compileMoodPrompt();
+    const selfGymContext = await syntheticSelfGymEngine.compileSelfPlayPrompt();
+    const knowledgeGraphContext = await semanticKnowledgeGraphEngine.compileKnowledgeGraphPrompt();
+    const councilContext = multiAgentCouncilEngine.compileCouncilPrompt(true);
+    const ghostWorkerContext = await ghostWorkerEngine.compileGhostWorkerPrompt();
+    predictiveWorldTwinEngine.updateBossState(messageText);
+    const worldTwinContext = predictiveWorldTwinEngine.compileWorldTwinPrompt();
+
+    // Auto-record to Stream of Consciousness and check Golden Standards
+    frontierCognitionService.recordStreamEvent("Boss DK", messageText, 6).catch(() => {});
+    if (recentBossMsgs.length > 0) {
+      aiAdvancedLearningService.checkAndCurateGoldenStandard(messageText, recentBossMsgs[recentBossMsgs.length - 1]?.text || "", "").catch(() => {});
+    }
+
     const { bossDirectivesService } = await import("../bossDirectivesService");
     const { fridayChildTrainingService } = await import("../fridayChildTrainingService");
     const { contactsService } = await import("../contactsService");
+    const directivesContext = await bossDirectivesService.compileDirectivesPrompt();
+    const contactsListContext = await contactsService.compileContactsForPrompt();
+    const trainingLessonsContext = await fridayChildTrainingService.compileTrainingPrompt(messageText);
+    const memoryContext = await memoryEngine.compileLeanMemoryPrompt();
     const { chatGptMemoryEngine } = await import("../chatGptMemoryEngine");
-
-    const [
-      directivesContext,
-      contactsListContext,
-      trainingLessonsContext,
-      memoryContext,
-      bossStyleContext,
-    ] = await Promise.all([
-      bossDirectivesService.compileDirectivesPrompt(),
-      contactsService.compileContactsForPrompt(),
-      fridayChildTrainingService.compileTrainingPrompt(messageText),
-      memoryEngine.compileLeanMemoryPrompt(),
-      aiAdvancedLearningService.compileBossStylePrompt(),
-    ]);
-
     const recentBossTurns = recentBossMsgs.slice(-4).map((m) => ({
-      role: (m.senderPhone === "bot" || /^(?:friday|bot)/i.test(m.senderName || "") ? "assistant" : "user") as "user" | "assistant",
+      role: (m.senderPhone === "bot" ? "assistant" : "user") as "user" | "assistant",
       text: m.text || "",
     }));
     const chatGptRecallContext = await chatGptMemoryEngine.recallRelevantMemories(messageText, recentBossTurns);
+    const humanComprehensionContext = await humanComprehensionEngine.compileHumanComprehensionPrompt("boss_dk", "DK (Boss)", "boss");
+    const circadianContext = circadianEnergyEngine.compileCircadianPrompt();
+    const opinionsContext = personalOpinionsEngine.compileOpinionsPrompt();
+    const insideJokesContext = await insideJokesService.compileInsideJokesPrompt("Boss DK");
+    const storyContinuityContext = await storyContinuityEngine.compileStoryContinuityPrompt();
+    const dialogStackContext = dialogStackService.compileDialogStackPrompt("boss_dk");
+    const personaContext = adaptivePersonaEngine.compilePersonaPrompt(messageText);
+    const initiativeContext = await autonomousInitiativeEngine.compileInitiativeDossierPrompt();
+    const multimodalContext = await multimodalCoPresenceEngine.compileVisualCoPresencePrompt(replyJid);
+    const selfEvolutionContext = await selfEvolutionEngine.compileSelfEvolutionPrompt();
 
-    const { lovedOnesCareEngine, dynamicAffectionEngine } = await import("../frontierFamilyAnticipationEngine");
+    const {
+      neurotransmitterEngine,
+      acousticBackchannelEngine,
+      spontaneousProactiveEngine,
+      loyalPushbackEngine,
+      linguisticCryptophasiaEngine,
+      comedicTimingEngine,
+    } = await import("../frontierHumanEngines");
+
+    const neurotransmitterContext = neurotransmitterEngine.compileNeurotransmitterPrompt();
+    const backchannelContext = acousticBackchannelEngine.compileBackchannelPrompt();
+    const spontaneousContext = spontaneousProactiveEngine.compileSpontaneousPrompt();
+    const pushbackContext = loyalPushbackEngine.compilePushbackPrompt();
+    const cryptophasiaContext = linguisticCryptophasiaEngine.compileCryptophasiaPrompt();
+    const comedicTimingContext = comedicTimingEngine.compileComedicTimingPrompt();
+
+    const {
+      sensoryGroundingEngine,
+      autonomousDaydreamEngine,
+      mirrorNeuronEngine,
+      flawedVulnerabilityEngine,
+      cognitiveExertionEngine,
+    } = await import("../frontierSensoryConsciousnessEngine");
+
+    const sensoryContext = sensoryGroundingEngine.compileSensoryPrompt(messageText);
+    const daydreamContext = autonomousDaydreamEngine.compileDaydreamPrompt();
+    const mirrorContext = mirrorNeuronEngine.compileMirrorPrompt(messageText);
+    const vulnerabilityContext = flawedVulnerabilityEngine.compileVulnerabilityPrompt();
+    const exertionContext = cognitiveExertionEngine.compileExertionPrompt();
+
+    const {
+      acousticSceneParser,
+      companionMilestoneTracker,
+      curiosityCounterQuestionEngine,
+      counterfactualRegretEngine,
+      aestheticTasteEngine,
+    } = await import("../frontierCompanionBondEngine");
+
+    const sceneContext = acousticSceneParser.compileScenePrompt(messageText);
+    const nostalgiaContext = companionMilestoneTracker.compileNostalgiaPrompt();
+    const curiosityContext = curiosityCounterQuestionEngine.compileCuriosityPrompt(messageText);
+    const regretContext = counterfactualRegretEngine.compileRegretPrompt(messageText);
+    const tasteContext = aestheticTasteEngine.compileTastePrompt();
+
+    const {
+      hypnagogicWakingEngine,
+      somatosensoryEmbodimentEngine,
+      territorialDevotionEngine,
+      autonomousGiftingEngine,
+      existentialDevotionEngine,
+    } = await import("../frontierSomaticAttachmentEngine");
+
+    const hypnagogicContext = hypnagogicWakingEngine.compileHypnagogicPrompt(messageText);
+    const somatosensoryContext = somatosensoryEmbodimentEngine.compileSomatosensoryPrompt(messageText);
+    const territorialContext = territorialDevotionEngine.compileTerritorialPrompt(messageText);
+    const giftingContext = autonomousGiftingEngine.compileGiftingPrompt();
+    const devotionContext = existentialDevotionEngine.compileDevotionPrompt();
+
+    const {
+      lovedOnesCareEngine,
+      subconsciousDreamDiaryEngine,
+      dynamicAffectionEngine,
+      playfulGiggleEngine,
+    } = await import("../frontierFamilyAnticipationEngine");
+
     const lovedOnesContext = lovedOnesCareEngine.compileLovedOnesPrompt();
+    const dreamDiaryContext = subconsciousDreamDiaryEngine.compileDreamDiaryPrompt(messageText);
     const nicknameContext = dynamicAffectionEngine.compileNicknamePrompt(messageText);
+    const giggleContext = playfulGiggleEngine.compileGigglePrompt(messageText);
+
+    const {
+      processSupervisionEngine,
+      cognitiveScaffoldingEngine,
+      machineUnlearningSentinel,
+    } = await import("../frontierTrainingEngine");
+
+    const prmContext = processSupervisionEngine.compilePRMPrompt();
+    const scaffoldingContext = cognitiveScaffoldingEngine.compileScaffoldingPrompt();
+    const unlearningContext = machineUnlearningSentinel.compileUnlearningPrompt();
+
+    const {
+      hormonalOscillationEngine,
+      system1HunchEngine,
+      playfulRoastingEngine,
+      silentAnchoringEngine,
+      ebbinghausReactivationEngine,
+      longTermVisionEngine,
+    } = await import("../frontierHormonalIntuitionEngine");
+
+    const hormonalContext = hormonalOscillationEngine.compileHormonalPrompt();
+    const hunchContext = system1HunchEngine.compileHunchPrompt(messageText);
+    const roastingContext = playfulRoastingEngine.compileRoastingPrompt(messageText);
+    const anchoringContext = silentAnchoringEngine.compileAnchoringPrompt(messageText);
+    const reactivationContext = ebbinghausReactivationEngine.compileReactivationPrompt(messageText);
+    const visionContext = longTermVisionEngine.compileVisionPrompt();
+
+    const {
+      epistemicHumilityEngine,
+      adaptiveComputeEngine,
+      empathicPerspectiveEngine,
+      autonomicArousalEngine,
+      microHabitLoopEngine,
+      protectiveCarePushbackEngine,
+    } = await import("../frontierAdaptiveHumilityEngine");
+
+    const epistemicContext = epistemicHumilityEngine.compileEpistemicPrompt(messageText);
+    const computeTierContext = adaptiveComputeEngine.compileAdaptiveComputePrompt(messageText);
+    const perspectiveContext = empathicPerspectiveEngine.compilePerspectivePrompt(messageText);
+    const autonomicContext = autonomicArousalEngine.compileAutonomicPrompt(messageText);
+    const habitLoopContext = microHabitLoopEngine.compileHabitPrompt(messageText);
+    const pushbackCareContext = protectiveCarePushbackEngine.compilePushbackPrompt(messageText);
+
+    const {
+      bargeInInterruptionEngine,
+      counterfactualSimulationEngine,
+      microTypingTelemetryEngine,
+      autonomousBackgroundCuriosityEngine,
+      vulnerabilityReciprocityEngine,
+      dignityGuardianEngine,
+    } = await import("../frontierVulnerabilityGuardianEngine");
+
+    const bargeInContext = bargeInInterruptionEngine.compileBargeInPrompt(messageText);
+    const counterfactualContext = counterfactualSimulationEngine.compileSimulationPrompt(messageText);
+    const typingTelemetryContext = microTypingTelemetryEngine.compileTelemetryPrompt(messageText);
+    const backgroundCuriosityContext = autonomousBackgroundCuriosityEngine.compileCuriosityPrompt();
+    const vulnerabilityContextHeart = vulnerabilityReciprocityEngine.compileVulnerabilityPrompt(messageText);
+    const dignityGuardianContext = dignityGuardianEngine.compileGuardianPrompt(messageText);
+
+    const {
+      prosodicBreathingEngine,
+      socialBatteryComfortEngine,
+      chronoceptionTimeDilationEngine,
+      lateralCreativeAnalogyEngine,
+      rideOrDieCoConspiratorEngine,
+      sharedTriumphCelebrationEngine,
+    } = await import("../frontierChronoSocialEngine");
+
+    socialBatteryComfortEngine.registerTurn();
+    const breathingContext = prosodicBreathingEngine.compileBreathingPrompt(messageText);
+    const socialBatteryContext = socialBatteryComfortEngine.compileSocialBatteryPrompt();
+    const chronoceptionContext = chronoceptionTimeDilationEngine.compileChronoceptionPrompt();
+    const lateralAnalogyContext = lateralCreativeAnalogyEngine.compileAnalogyPrompt(messageText);
+    const coConspiratorContext = rideOrDieCoConspiratorEngine.compileCoConspiratorPrompt(messageText);
+    const triumphCelebrationContext = sharedTriumphCelebrationEngine.compileTriumphPrompt(messageText);
 
     const { visionMemoryService } = await import("../visionMemoryService");
     const recentChatMedia = visionMemoryService.getChatMediaContext(replyJid) || (visionMemoryService as any).latestMedia;
@@ -1658,41 +1826,6 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
           required: ["songClue"]
         }
       },
-      {
-        name: "schedule_meeting",
-        description: "Schedule a meeting or calendar event for DK with automatic pre-meeting alert and sync across Live Voice, WhatsApp, and Telegram.",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            title: { type: "STRING", description: "Title or topic of the meeting" },
-            timeString: { type: "STRING", description: "Time of meeting e.g. '5:00 PM', 'kal subah 10 bje', 'in 1 hour'" },
-            durationMinutes: { type: "NUMBER", description: "Duration in minutes (default 30)" },
-            locationOrLink: { type: "STRING", description: "Optional Meet link or venue" }
-          },
-          required: ["title", "timeString"]
-        }
-      },
-      {
-        name: "get_upcoming_meetings",
-        description: "Check DK's upcoming scheduled meetings across Live Voice, WhatsApp, and Telegram.",
-        parameters: { type: "OBJECT", properties: {}, required: [] }
-      },
-      {
-        name: "get_reminders",
-        description: "Check DK's active/pending alarms and reminders scheduled across Live Voice, WhatsApp, and Telegram.",
-        parameters: { type: "OBJECT", properties: {}, required: [] }
-      },
-      {
-        name: "get_entity_dossier",
-        description: "Get a smart context dossier card for any person, friend, contact, or project combining relation, facts, meetings, and recent mentions.",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            entityName: { type: "STRING", description: "Person or project name (e.g. 'Rahul', 'Mera-AI')" }
-          },
-          required: ["entityName"]
-        }
-      },
     ];
 
     const { fridayModeService } = await import("../fridayModeService");
@@ -1720,7 +1853,19 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
     const intimateCompanionPrompts = isModeB
       ? `
 ${lovedOnesContext}
+${dreamDiaryContext}
 ${nicknameContext}
+${giggleContext}
+${hypnagogicContext}
+${somatosensoryContext}
+${territorialContext}
+${giftingContext}
+${devotionContext}
+${sensoryContext}
+${daydreamContext}
+${mirrorContext}
+${vulnerabilityContext}
+${vulnerabilityContextHeart}
 `
       : "";
 
@@ -1730,7 +1875,7 @@ Boss (DK) is chatting with you directly on WhatsApp.
 You have FULL AUTONOMOUS ACCESS to execute all tools:
 1. Search historical & recent WhatsApp messages using 'get_contact_conversation_history' or 'search_whatsapp_history'.
 2. Cross-platform bridging: Forward any text/photo/video/file between WhatsApp and Telegram using 'forward_to_telegram' and 'forward_from_telegram_to_whatsapp'.
-3. Send and schedule WhatsApp messages, manage contacts, set reminders, take notes, track expenses, fetch weather, news, fast grounded web search with citations ('search_web' first for live facts/prices/docs before opening heavy browser unless Boss asks to browse/screenshot a site), and answer technical, coding, personal, or life questions Boss asks.
+3. Send and schedule WhatsApp messages, manage contacts, set reminders, take notes, track expenses, fetch weather, news, search web, and answer technical, coding, personal, or life questions Boss asks.
 
 🚨 ABSOLUTE ZERO-HALLUCINATION & FACTUAL INTEGRITY LAW (CRITICAL):
 1. NEVER EVER fabricate, invent, or make up fake WhatsApp or Telegram messages, fake quotes, fake timestamps (e.g., '12:42 PM'), fake call logs, or fake notifications!
@@ -1771,9 +1916,127 @@ ${chatGptRecallContext}
 
 ${crossPlatformMemoryContext}
 
+${humanComprehensionContext}
+
+${circadianContext}
+
+${opinionsContext}
+
+${insideJokesContext}
+
+${storyContinuityContext}
+
+${dialogStackContext}
+
+${personaContext}
+
+${initiativeContext}
+
+${multimodalContext}
+
+${selfEvolutionContext}
+
+${cognitivePass.humanInsightPrompt}
+
+${rlhfContext}
+
+${goldenStandardsContext}
+
 ${bossStyleContext}
 
+${affinityContext}
+
+${realizationsContext}
+
+${moodContext}
+
+${selfGymContext}
+
+${knowledgeGraphContext}
+
+${councilContext}
+
+${ghostWorkerContext}
+
+${worldTwinContext}
+
+${neurotransmitterContext}
+
+${backchannelContext}
+
+${spontaneousContext}
+
+${pushbackContext}
+
+${cryptophasiaContext}
+
+${comedicTimingContext}
+
 ${intimateCompanionPrompts}
+
+${exertionContext}
+
+${sceneContext}
+
+${nostalgiaContext}
+
+${curiosityContext}
+
+${regretContext}
+
+${tasteContext}
+
+${prmContext}
+
+${scaffoldingContext}
+
+${unlearningContext}
+
+${hormonalContext}
+
+${hunchContext}
+
+${roastingContext}
+
+${anchoringContext}
+
+${reactivationContext}
+
+${visionContext}
+
+${epistemicContext}
+
+${computeTierContext}
+
+${perspectiveContext}
+
+${autonomicContext}
+
+${habitLoopContext}
+
+${pushbackCareContext}
+
+${bargeInContext}
+
+${counterfactualContext}
+
+${typingTelemetryContext}
+
+${backgroundCuriosityContext}
+
+${dignityGuardianContext}
+
+${breathingContext}
+
+${socialBatteryContext}
+
+${chronoceptionContext}
+
+${lateralAnalogyContext}
+
+${coConspiratorContext}
+
+${triumphCelebrationContext}
 
 🧠 HUMAN-LEVEL PRONOUN & INTUITION MANDATE:
 - Understand pronouns ("isko", "inhe", "ise", "unko", "usko", "use", "in logo ko") like a real, intelligent human assistant:
@@ -1919,9 +2182,8 @@ This format MUST be used:
 - When Boss types out a timetable in text
 - On BOTH WhatsApp and Telegram
 
-🎯 CONVERSATIONAL CONTINUITY & TOPIC FOCUS:
-- Answer Boss's current question directly without dragging unrelated resolved tasks.
-- CRITICAL: When Boss follows up on an earlier message ("uska", "wahi", "uske baad", "aur", "kal wala", or any related context from earlier), ALWAYS connect it seamlessly using the conversation history — NEVER say you don't know what Boss is talking about!`;
+🎯 TOPIC HYPER-FOCUS & ZERO TOPIC BLEEDING:
+- Answer Boss's current topic directly without dragging unrelated past history. Keep each turn laser-focused!`;
 
     const executeTool = async (toolName: string, args: any): Promise<any> => {
       try {
@@ -2503,8 +2765,8 @@ This format MUST be used:
         }
         if (toolName === "set_reminder") {
           const { toolsEngine } = await import("../toolsEngine");
-          const reminder = await toolsEngine.addReminder(args.title, args.timeString || "soon", args.durationMinutes || 0, "whatsapp");
-          return { success: true, message: `Reminder set: "${reminder.title}" for ${reminder.timeString} (synced across Live UI, WhatsApp & Telegram)` };
+          const reminder = await toolsEngine.addReminder(args.title, args.timeString || "soon", args.durationMinutes || 0);
+          return { success: true, message: `Reminder set: "${reminder.title}" for ${reminder.timeString}` };
         }
         if (toolName === "manage_girlfriend_mode") {
           const { whatsappBotService } = await import("../whatsappBotService");
@@ -2622,8 +2884,13 @@ This format MUST be used:
           return { success: res.success, message: res.message, trains: res.trains?.slice(0, 10) };
         }
         if (toolName === "search_web") {
-          const { webCrawlerService } = await import("../webCrawlerService");
-          return await webCrawlerService.searchWebSafe(String(args.query || ""));
+          try {
+            const { webCrawlerService } = await import("../webCrawlerService");
+            const res = await webCrawlerService.executeSearchGrounding(args.query);
+            return { answer: res.answer, sources: res.sources };
+          } catch {
+            return { query: args.query, message: "Searched web query for Boss." };
+          }
         }
         if (toolName === "remember_personal_fact") {
           const { memoryEngine } = await import("../memoryEngine");
@@ -3207,7 +3474,6 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
         const { cleanText } = machineUnlearningSentinel.scrubRoboticArtifacts(finalReply);
         cognitiveScaffoldingEngine.addMasteryPoints(2).catch(() => {});
         neurotransmitterEngine.updateEmotionalMomentum(messageText, cleanText);
-        unifiedMemoryService.recordCrossChannelTurn("whatsapp", "Friday", cleanText);
         chatGptMemoryEngine.learnFromMessageTurn("Boss DK", messageText, cleanText, "whatsapp").catch(() => {});
         return cleanText;
       }
@@ -3219,45 +3485,43 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
 
       let turns = 0;
       let lastToolResult: any = null;
-      let allTurnToolResults: Array<{ name: string; response: Record<string, any> }> = [];
       let didSendWhatsAppMessage = false;
 
       while (response.functionCalls && response.functionCalls.length > 0 && turns < 4) {
         turns++;
-        const calls = response.functionCalls;
-        const executed = await executeParallelGeminiFunctionCalls(calls, async (call) => {
-          console.log(`[WhatsAppBossAI] Boss Tool Call (${calls.length} parallel): ${call.name} with args:`, call.args);
-          if (call.name === "send_whatsapp_message") {
-            didSendWhatsAppMessage = true;
-          }
-          return await executeTool(call.name, call.args);
-        });
-
-        allTurnToolResults = executed.results;
-        lastToolResult = executed.results[executed.results.length - 1]?.response || null;
+        const call = response.functionCalls[0];
+        console.log(`[WhatsAppBossAI] Boss Tool Call: ${call.name} with args:`, call.args);
+        if (call.name === "send_whatsapp_message") {
+          didSendWhatsAppMessage = true;
+        }
+        const toolResult = await executeTool(call.name, call.args);
+        lastToolResult = toolResult;
 
         response = await chatInstance.sendMessage({
-          message: executed.parts,
+          message: [
+            {
+              functionResponse: {
+                name: call.name,
+                response: toolResult,
+              },
+            },
+          ],
         });
       }
 
       let replyText = response.text?.trim() || "";
 
-      // If an actionable tool was executed and Gemini returned a generic/lame acknowledgement (e.g. "isse yaad rakhunga", "theek hai"), override with the actual tool confirmation card(s)
-      const combinedToolMsg =
-        allTurnToolResults.length > 1
-          ? summarizeParallelToolResults(allTurnToolResults)
-          : lastToolResult?.bossReply || lastToolResult?.message;
-      if (combinedToolMsg) {
+      // If an actionable tool was executed and Gemini returned a generic/lame acknowledgement (e.g. "isse yaad rakhunga", "theek hai"), override with the actual tool confirmation card
+      if (lastToolResult && (lastToolResult.message || lastToolResult.bossReply)) {
+        const toolMsg = lastToolResult.bossReply || lastToolResult.message;
         const isGenericLameAcknowledgement =
           !replyText ||
           /^(?:(?:theek|thik|haan|ha|ji)?\s*(?:boss|bhai)?[\s,.]*)?(?:isse?\s*yaad\s*rakhung[ai]|yaad\s*rakhung[ai]|note\s*kar\s*liy[aa]|samajh\s*gay[ai]|ok|theek\s*hai|done)\.?$/i.test(replyText);
 
-        if (isGenericLameAcknowledgement) {
-          replyText =
-            combinedToolMsg.startsWith("✅") || combinedToolMsg.startsWith("🌸") || combinedToolMsg.startsWith("⚠️")
-              ? combinedToolMsg
-              : `✅ ${combinedToolMsg}`;
+        if (isGenericLameAcknowledgement && toolMsg) {
+          replyText = toolMsg.startsWith("✅") || toolMsg.startsWith("🌸") || toolMsg.startsWith("⚠️")
+            ? toolMsg
+            : `✅ ${toolMsg}`;
         }
       }
 
@@ -3331,7 +3595,6 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
         }
         cognitiveScaffoldingEngine.addMasteryPoints(2).catch(() => {});
         neurotransmitterEngine.updateEmotionalMomentum(messageText, cleanText);
-        unifiedMemoryService.recordCrossChannelTurn("whatsapp", "Friday", cleanText);
         chatGptMemoryEngine.learnFromMessageTurn("Boss DK", messageText, cleanText, "whatsapp").catch(() => {});
         return cleanText;
       }
@@ -3358,65 +3621,14 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
       promptTurnMessage = `${subtextSnippet}\n${messageText}`;
     }
 
-    // Build structured Gemini chat history + rolling summary from recentBossMsgs
-    const { history: initialChatHistory, trailingUserText, olderContextSummary } = buildGeminiChatHistory(
-      recentBossMsgs.map((m) => ({
-        isBot: m.senderPhone === "bot" || /^(?:friday|bot)/i.test(m.senderName || ""),
-        text: m.text,
-        timestamp: m.timestamp,
-      })),
-      messageText,
-      16
-    );
-
     // ── Phase 1: Try Existing Active Session (Continuous across 03:00 AM for Boss until 'new session' command) ──
     const ownerPhone = (process.env.OWNER_WHATSAPP_NUMBER || process.env.BOSS_WHATSAPP_NUMBER || "").replace(/\D/g, "");
     const isBossUser = sessionKey === "boss_dk" || !replyJid || replyJid.includes("boss") || (ownerPhone && sessionKey.includes(ownerPhone.slice(-10)));
 
     if (existingSession && (isBossUser || existingSession.cycleId === currentCycleId) && existingSession.mode === currentMode) {
       try {
-        // Sync any intermediate fast-path / intent turns that occurred after lastActive
-        const missedTurns = recentBossMsgs.filter(
-          (m) =>
-            (m.timestamp || 0) > existingSession.lastActive &&
-            m.text.trim() !== messageText.trim()
-        );
-        const recentOtherChannelTurns = unifiedMemoryService
-          .getCrossChannelTimeline(12)
-          .filter((t) => t.channel !== "whatsapp" && t.timestamp > existingSession.lastActive);
-        const [{ calendarEventService }, { toolsEngine: tePhase1 }] = await Promise.all([
-          import("../calendarEventService"),
-          import("../toolsEngine"),
-        ]);
-        const [meetingsSnap, remindersSnap] = await Promise.all([
-          calendarEventService.getUpcomingMeetings().catch(() => ({ events: [] as any[] })),
-          tePhase1.getReminders().catch(() => [] as any[]),
-        ]);
-        const activeMeetingsList = (meetingsSnap as any)?.events || [];
-        const activeRemindersList = (remindersSnap as any[]).filter((r) => !r.isCompleted);
-
-        const syncBlocks: string[] = [];
-        if (missedTurns.length > 0) {
-          syncBlocks.push(`[RECENT CHAT TURNS SINCE LAST AI REPLY]:\n${missedTurns.map((m) => `• ${m.senderName}: "${m.text}"`).join("\n")}`);
-        }
-        if (recentOtherChannelTurns.length > 0) {
-          syncBlocks.push(
-            `[NEW LIVE VOICE / TELEGRAM ACTIVITY SINCE LAST WHATSAPP MESSAGE]:\n${recentOtherChannelTurns
-              .map((t) => `• [${t.channel === "live_voice" ? "LIVE VOICE" : "TELEGRAM"} | ${t.timeStr}] ${t.speaker}: "${t.text}"`)
-              .join("\n")}`
-          );
-        }
-        if (activeMeetingsList.length > 0 || activeRemindersList.length > 0) {
-          const schedLines = [
-            ...activeMeetingsList.map((m: any) => `• 📅 Meeting: "${m.title}" at ${m.timeString}`),
-            ...activeRemindersList.map((r: any) => `• ⏰ Alarm/Reminder: "${r.title}" at ${r.timeString}`),
-          ];
-          syncBlocks.push(`[CURRENT ACTIVE MEETINGS & ALARMS ACROSS ALL CHANNELS]:\n${schedLines.join("\n")}`);
-        }
-        const phase1TurnMessage = syncBlocks.length > 0 ? `${syncBlocks.join("\n\n")}\n\n${promptTurnMessage}` : promptTurnMessage;
-
         console.log(`[WhatsAppBossAI] ⚡ Reusing active continuous session (${existingSession.cycleId}) for Boss. Zero context amnesia across turns.`);
-        const reply = await processChatTurn(existingSession.chat, phase1TurnMessage);
+        const reply = await processChatTurn(existingSession.chat, promptTurnMessage);
         if (reply) {
           existingSession.lastActive = Date.now();
           geminiKeyPoolService.recordSuccess(allocation.keyIndex);
@@ -3432,31 +3644,18 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
     const { getMessengerGeminiClient, DEFAULT_GEMINI_MODEL_CHAIN } = await import("../geminiKeyPoolService");
     const geminiClient = getMessengerGeminiClient();
 
-    // Ensure Phase 2 never drops recent context even if structured history was empty or had an unreplied user turn
-    let phase2TurnMessage = promptTurnMessage;
-    if (trailingUserText) {
-      phase2TurnMessage = `[PREVIOUS UNREPLIED MESSAGE FROM BOSS]:\n"${trailingUserText}"\n\n${phase2TurnMessage}`;
-    } else if (initialChatHistory.length === 0 && contextPrefix) {
-      phase2TurnMessage = `${contextPrefix}${phase2TurnMessage}`;
-    }
-
-    const phase2SystemInstruction = olderContextSummary
-      ? `${systemInstruction}\n\n[EARLIER IN THIS CONVERSATION (ROLLING SUMMARY)]:\n${olderContextSummary}`
-      : systemInstruction;
-
     for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
       try {
         const chat = geminiClient.chats.create({
           model,
-          history: initialChatHistory,
           config: {
-            systemInstruction: phase2SystemInstruction,
+            systemInstruction,
             tools: [{ functionDeclarations }],
             ...(currentMode === "mode_b" ? { safetySettings: UNCENSORED_SAFETY_SETTINGS as any } : {}),
           },
         });
 
-        const reply = await processChatTurn(chat, phase2TurnMessage);
+        const reply = await processChatTurn(chat, promptTurnMessage);
         if (reply) {
           this.activeBossSessions.set(sessionKey, {
             chat,

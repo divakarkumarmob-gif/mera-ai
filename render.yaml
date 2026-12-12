@@ -3,16 +3,16 @@ services:
     name: ai-live-agent
     env: node
     plan: free
-    buildCommand: npm install --include=dev && npm run build:backend
+    buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     envVars:
-      - key: BACKEND_ONLY
-        value: "true"
       - key: GEMINI_API_KEY
         sync: false
-      - key: TURSO_DATABASE_URL
+      - key: FIREBASE_PROJECT_ID
         sync: false
-      - key: TURSO_AUTH_TOKEN
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
         sync: false
       - key: ENCRYPTION_KEY
         sync: false

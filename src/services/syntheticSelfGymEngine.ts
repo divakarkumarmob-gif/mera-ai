@@ -1,4 +1,4 @@
-import { db } from "./firebaseAdmin";
+import { getFirestore } from "firebase-admin/firestore";
 import { GoogleGenAI } from "@google/genai";
 import { fridayLearningService } from "./fridayLearningService";
 import { fridayChildTrainingService } from "./fridayChildTrainingService";
@@ -63,7 +63,7 @@ class SyntheticSelfGymEngine {
   private loadPromise: Promise<void> | null = null;
 
   private getDb() {
-    return db;
+    return getFirestore();
   }
 
   public async init(): Promise<void> {

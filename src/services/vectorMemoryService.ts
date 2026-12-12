@@ -246,10 +246,6 @@ class VectorMemoryService {
 
     const normFilterDate = filterOptions?.exactDate?.trim().toLowerCase();
     const filterSess = filterOptions?.sessionId?.trim();
-    const queryLower = queryText.toLowerCase().trim();
-    const queryTokens = (queryLower.match(/[a-z0-9\u0900-\u097F]{3,}/g) || []).filter(
-      (w) => !["kya", "hai", "nahi", "raha", "hoga", "mera", "meri", "mere", "aaj", "kal", "bhi", "tha", "thi", "the", "maine", "tumne", "bola", "kaha"].includes(w)
-    );
 
     for (const entry of this.inMemoryVectors.values()) {
       // Tip 3: Exact date or session metadata filtering
@@ -265,29 +261,11 @@ class VectorMemoryService {
         continue; // Skip document if session does not match
       }
 
-      const cosine =
-        entry.embedding && entry.embedding.length === queryVector.length
-          ? this.cosineSimilarity(queryVector, entry.embedding)
-          : 0;
-
-      // Hybrid keyword overlap boost so Hinglish/English cross-queries & exact entity names are never missed
-      let keywordScore = 0;
-      if (queryTokens.length > 0) {
-        const metaKeywords = Array.isArray(entry.metadata?.keywords) ? entry.metadata.keywords.join(" ") : "";
-        const searchable = `${entry.summary || ""} ${entry.originalText || ""} ${metaKeywords} ${entry.dateRangeStr || ""}`.toLowerCase();
-        if (queryLower.length >= 5 && searchable.includes(queryLower)) {
-          keywordScore = 0.85;
-        } else {
-          const hits = queryTokens.filter((t) => searchable.includes(t)).length;
-          if (hits > 0) {
-            keywordScore = Math.min(0.8, (hits / queryTokens.length) * 0.6 + (hits >= 2 ? 0.15 : 0));
-          }
+      if (entry.embedding && entry.embedding.length === queryVector.length) {
+        const similarity = this.cosineSimilarity(queryVector, entry.embedding);
+        if (similarity >= minSimilarity) {
+          scoredEntries.push({ similarity, entry });
         }
-      }
-
-      const hybridScore = Math.max(cosine, cosine * 0.65 + keywordScore * 0.5);
-      if (hybridScore >= minSimilarity) {
-        scoredEntries.push({ similarity: hybridScore, entry });
       }
     }
 

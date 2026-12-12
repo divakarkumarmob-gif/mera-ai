@@ -4,7 +4,6 @@ import { systemHealthService } from "./systemHealthService";
 import { voicePersonaService } from "./voicePersonaService";
 import { smartHomeService } from "./smartHomeService";
 import { focusModeService } from "./focusModeService";
-import { formatIstTime, notifyBossOnWhatsAppAndTelegram, parseIstNaturalTime } from "./crossChannelNotifyService";
 
 export interface ReminderItem {
   id: string;
@@ -63,16 +62,12 @@ class ToolsEngine {
   private inMemoryReminders = new Map<string, ReminderItem>();
   private inMemoryNotes = new Map<string, NoteItem>();
   private isRemindersHydrated = false;
-  private lastRemindersHydrateAttemptAt = 0;
-  private remindersHydrateCooldownMs = 60_000;
   private remindersHydratePromise: Promise<void> | null = null;
 
   public async ensureRemindersHydrated(): Promise<void> {
     if (this.isRemindersHydrated) return;
     if (this.remindersHydratePromise) return this.remindersHydratePromise;
-    if (Date.now() - this.lastRemindersHydrateAttemptAt < this.remindersHydrateCooldownMs) return;
 
-    this.lastRemindersHydrateAttemptAt = Date.now();
     this.remindersHydratePromise = (async () => {
       try {
         const snap = await remindersCollection()
@@ -83,12 +78,8 @@ class ToolsEngine {
           this.inMemoryReminders.set(item.id, item);
         });
         this.isRemindersHydrated = true;
-        this.remindersHydrateCooldownMs = 60_000;
-      } catch (err: any) {
-        const msg = err?.message || String(err);
-        const isQuota = err?.code === 8 || /quota|RESOURCE_EXHAUSTED/i.test(msg);
-        this.remindersHydrateCooldownMs = isQuota ? 15 * 60_000 : 5 * 60_000;
-        console.warn(`[ToolsEngine] Failed to hydrate reminders from Firestore (retry in ${Math.round(this.remindersHydrateCooldownMs / 60_000)}m): ${msg}`);
+      } catch (err) {
+        console.warn("[ToolsEngine] Failed to hydrate reminders from Firestore:", err);
       } finally {
         this.remindersHydratePromise = null;
       }
@@ -102,32 +93,100 @@ class ToolsEngine {
    * Handles: "kal subah 7 bje", "5 PM", "in 20 minutes", "tomorrow 9am", "raat 10 bje", etc.
    */
   private parseTimeStringToTimestamp(timeString: string, durationMinutes: number, now: number): number {
-    return parseIstNaturalTime(timeString, {
-      durationMinutes,
-      defaultFallbackMinutes: 60,
-      now,
-    });
+    // If explicit duration given by AI, use it directly
+    if (durationMinutes > 0) {
+      return now + durationMinutes * 60 * 1000;
+    }
+
+    const ts = (timeString || "").toLowerCase().trim();
+    if (!ts || ts === "soon" || ts === "abhi") {
+      return now + 60 * 60 * 1000; // Default 1hr
+    }
+
+    const istNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+    let targetDate = new Date(istNow);
+
+    // ── Day offset ──────────────────────────────────────────────────────
+    const isTomorrow   = /\b(kal|tomorrow|agle din|next day|kal subah|kal raat|kal dopahar|kal shaam)\b/.test(ts);
+    const isDayAfter   = /\b(parso|parso\s+subah|day after)\b/.test(ts);
+    const isWeekday    = /\b(somwar|monday|mangalwar|tuesday|budhwar|wednesday|guruwar|thursday|shukrawar|friday|shaniwar|saturday|itwaar|sunday)\b/.test(ts);
+
+    if (isTomorrow)  targetDate.setDate(targetDate.getDate() + 1);
+    if (isDayAfter)  targetDate.setDate(targetDate.getDate() + 2);
+
+    // ── Time of day keywords → default hour ─────────────────────────────
+    const isMorning = /\b(subah|morning|sawere|saver)\b/.test(ts);
+    const isAfternoon = /\b(dopahar|afternoon|duphar)\b/.test(ts);
+    const isEvening = /\b(shaam|evening)\b/.test(ts);
+    const isNight   = /\b(raat|night|ratra)\b/.test(ts);
+
+    // ── Extract numeric hour ─────────────────────────────────────────────
+    // Matches "7 bje", "7:30 bje", "7 am", "7:30 pm", "7", "19:00"
+    const timeMatch =
+      ts.match(/\b(\d{1,2}):(\d{2})\s*(am|pm|bje|baj|baj[e]?)?\b/) ||
+      ts.match(/\b(\d{1,2})\s*(am|pm|bje|baj[e]?)\b/) ||
+      ts.match(/\bin\s+(\d+)\s+(minute|min|mins|minat|ghanta|hour|hr|hrs)\b/) || null;
+
+    if (timeMatch) {
+      // "in X minutes/hours" format
+      if (/^in\s+/.test(timeMatch[0])) {
+        const qty = parseInt(timeMatch[1], 10);
+        const unit = timeMatch[2];
+        if (/hour|hr|ghanta/.test(unit)) return now + qty * 60 * 60 * 1000;
+        return now + qty * 60 * 1000;
+      }
+
+      let hour   = parseInt(timeMatch[1], 10);
+      const min  = timeMatch[2] && /^\d+$/.test(timeMatch[2]) ? parseInt(timeMatch[2], 10) : 0;
+      const ampm = (timeMatch[3] || timeMatch[2] || "").toLowerCase();
+
+      // AM/PM conversion
+      if (/pm/.test(ampm) && hour < 12) hour += 12;
+      if (/am/.test(ampm) && hour === 12) hour = 0;
+
+      // Hindi time keywords for 12-hr → 24-hr conversion
+      if (!ampm || /bje|baj/.test(ampm)) {
+        if (isNight   && hour < 12 && hour >= 6) hour += 12;          // raat 10 bje → 22
+        else if (isEvening && hour < 12 && hour >= 5) hour += 12;     // shaam 6 bje → 18
+        else if (isAfternoon && hour < 12 && hour >= 12) hour = hour;  // dopahar 1 bje → 13
+        else if (isAfternoon && hour < 12) hour += 12;
+        else if (isMorning && hour === 12) hour = 0;
+        // 1-5 PM range — if no morning keyword and hour is 1-5, assume PM
+        else if (!isMorning && hour >= 1 && hour <= 5) hour += 12;
+      }
+
+      targetDate.setHours(hour, min, 0, 0);
+
+      // If the computed time is already in the past today AND no "kal" keyword → push to tomorrow
+      if (!isTomorrow && !isDayAfter && targetDate.getTime() <= now) {
+        targetDate.setDate(targetDate.getDate() + 1);
+      }
+
+      return targetDate.getTime();
+    }
+
+    // ── Relative minute/hour patterns not matched above ──────────────────
+    const relMatch = ts.match(/(\d+)\s*(minute|min|mins|ghante|hour|hr|hrs|ghanta)/);
+    if (relMatch) {
+      const qty  = parseInt(relMatch[1], 10);
+      const unit = relMatch[2];
+      if (/hour|hr|ghante|ghanta/.test(unit)) return now + qty * 3600000;
+      return now + qty * 60000;
+    }
+
+    // Fallback: 1hr from now
+    return now + 60 * 60 * 1000;
   }
 
-  public async addReminder(
-    title: string,
-    timeString = "soon",
-    durationMinutes = 0,
-    sourceChannel?: "live_voice" | "whatsapp" | "telegram"
-  ): Promise<ReminderItem> {
+  public async addReminder(title: string, timeString = "soon", durationMinutes = 0): Promise<ReminderItem> {
     const now = Date.now();
     const due = this.parseTimeStringToTimestamp(timeString, durationMinutes, now);
-    const rawTime = (timeString || "").trim();
-    const displayTime =
-      rawTime && rawTime.toLowerCase() !== "soon"
-        ? rawTime
-        : formatIstTime(due);
 
     const id = "rem_" + Math.random().toString(36).substring(2, 9);
     const item: ReminderItem = {
       id,
-      title: (title || "Reminder").trim(),
-      timeString: displayTime,
+      title: title.trim(),
+      timeString: timeString.trim(),
       dueTimestamp: due,
       createdDate: new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
       isCompleted: false,
@@ -137,27 +196,6 @@ class ToolsEngine {
     try {
       await remindersCollection().doc(id).set(item);
     } catch {}
-
-    // Cross-channel notification & awareness when set from Live Voice / WA / TG
-    if (sourceChannel) {
-      const sourceLabel =
-        sourceChannel === "live_voice" ? "Live Voice" : sourceChannel === "whatsapp" ? "WhatsApp" : "Telegram";
-      const confirmMsg = `⏰ *Alarm / Reminder Set (${sourceLabel}):*\n📌 *${item.title}*\n🕒 *Time:* ${item.timeString}`;
-      notifyBossOnWhatsAppAndTelegram(confirmMsg, {
-        skipWhatsApp: sourceChannel === "whatsapp",
-        skipTelegram: sourceChannel === "telegram",
-      }).catch(() => {});
-
-      import("./unifiedMemoryService")
-        .then(({ unifiedMemoryService }) =>
-          unifiedMemoryService.recordCrossChannelTurn(
-            sourceChannel,
-            "Friday",
-            `Set alarm/reminder "${item.title}" for ${item.timeString}`
-          )
-        )
-        .catch(() => {});
-    }
 
     return item;
   }
@@ -400,15 +438,9 @@ class ToolsEngine {
   /**
    * Autonomous Meeting & Calendar Scheduler
    */
-  public async scheduleMeeting(
-    title: string,
-    timeString: string,
-    durationMinutes?: number,
-    locationOrLink?: string,
-    sourceChannel?: "live_voice" | "whatsapp" | "telegram"
-  ) {
+  public async scheduleMeeting(title: string, timeString: string, durationMinutes?: number, locationOrLink?: string) {
     const { calendarEventService } = await import("./calendarEventService");
-    return await calendarEventService.scheduleMeeting(title, timeString, durationMinutes, locationOrLink, sourceChannel);
+    return await calendarEventService.scheduleMeeting(title, timeString, durationMinutes, locationOrLink);
   }
 
   public async getUpcomingMeetings() {

@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { X, Play, Pause, SkipForward, SkipBack, Check, Music2, Sparkles, Volume2, Disc3, Radio } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { resolveMediaUrl } from "@/utils/api";
-import { getAppToken } from "@/utils/appSecurityClient";
 
 export interface PreviewCandidate {
   id: string;
@@ -57,8 +55,7 @@ export const SongPreviewModal: React.FC<SongPreviewModalProps> = ({
       previewAudioRef.current = null;
     }
 
-    const rawAudioUrl = activeCandidate.previewUrl || activeCandidate.audio320kbps || activeCandidate.fullAudioUrl;
-    const audioUrl = rawAudioUrl ? resolveMediaUrl(rawAudioUrl, getAppToken()) : "";
+    const audioUrl = activeCandidate.previewUrl || activeCandidate.audio320kbps || activeCandidate.fullAudioUrl;
     if (audioUrl && activeCandidate.source !== 'youtube') {
       const audio = new Audio();
       audio.src = audioUrl;

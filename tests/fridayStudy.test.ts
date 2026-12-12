@@ -624,9 +624,10 @@ describe("Friday Study — NEET Preparation Routine & Tracker", () => {
     expect(plan.membersAttendance![dkKey].userName).toBe("DK");
     expect(plan.membersAttendance![dkKey].isOwner).toBe(true);
 
+    const activeSessionKey = fridayStudyService.getActiveOrRelevantSession().key;
     expect(plan.membersAttendance![amitKey]).toBeDefined();
     expect(plan.membersAttendance![amitKey].userName).toBe("Amit Kumar");
-    expect(plan.membersAttendance![amitKey].sessions.physics.attended).toBe(true);
+    expect(plan.membersAttendance![amitKey].sessions[activeSessionKey].attended).toBe(true);
 
     expect(plan.membersAttendance![rahulKey]).toBeDefined();
     expect(plan.membersAttendance![rahulKey].userName).toBe("Rahul Sharma");

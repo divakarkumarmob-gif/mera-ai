@@ -1,4 +1,4 @@
-import { db } from "./firebaseAdmin";
+import { getFirestore } from "firebase-admin/firestore";
 
 export interface TrainingLesson {
   id: string;
@@ -64,8 +64,6 @@ const DEFAULT_ANCHOR_LESSONS: TrainingLesson[] = [
   },
 ];
 
-const COLLECTION_NAME = "friday_child_training_lessons";
-
 class FridayChildTrainingService {
   private lessons: TrainingLesson[] = [];
   private isLoaded = false;
@@ -73,7 +71,7 @@ class FridayChildTrainingService {
   private activeDrill: { situation: string; startedAt: number } | null = null;
 
   private getCollection() {
-    return db.collection(COLLECTION_NAME);
+    return getFirestore().collection(COLLECTION_NAME);
   }
 
   /**

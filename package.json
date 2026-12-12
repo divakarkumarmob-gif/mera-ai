@@ -5,18 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "dev:frontend": "vite",
-    "start": "node -e \"if(!require('fs').existsSync('dist/server.cjs')){require('child_process').execSync('npm run build:server',{stdio:'inherit'})}\" && node --max-old-space-size=384 dist/server.cjs",
-    "build:frontend": "vite build",
-    "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
-    "build:backend": "(pip install --break-system-packages --user instagrapi || pip3 install --break-system-packages --user instagrapi || pip install instagrapi || true) && npx @puppeteer/browsers install chrome@stable --path ./.cache/puppeteer && npm run build:server",
-    "build": "npm run build:backend && npm run build:frontend",
-    "postinstall": "node -e \"process.exit(process.env.VERCEL || process.env.SKIP_BACKEND_POSTINSTALL ? 0 : 1)\" || ((pip install --break-system-packages --user instagrapi || pip3 install --break-system-packages --user instagrapi || pip install instagrapi || true) && (npx @puppeteer/browsers install chrome@stable --path ./.cache/puppeteer || true))",
+    "start": "node --max-old-space-size=384 dist/server.cjs",
+    "build": "(pip install --break-system-packages --user instagrapi || pip3 install --break-system-packages --user instagrapi || pip install instagrapi || true) && npx @puppeteer/browsers install chrome@stable --path ./.cache/puppeteer && vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "postinstall": "(pip install --break-system-packages --user instagrapi || pip3 install --break-system-packages --user instagrapi || pip install instagrapi || true) && (npx @puppeteer/browsers install chrome@stable --path ./.cache/puppeteer || true)",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "db:migrate:turso": "tsx scripts/migrate-firestore-to-turso.ts"
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@capacitor-community/background-geolocation": "^1.2.26",
@@ -28,7 +22,6 @@
     "@capacitor/local-notifications": "^8.3.1",
     "@capawesome/capacitor-background-task": "^8.0.2",
     "@google/genai": "^1.29.0",
-    "@libsql/client": "^0.18.0",
     "@mediapipe/camera_utils": "^0.3.1675466862",
     "@mediapipe/hands": "^0.4.1675469240",
     "@tailwindcss/vite": "^4.1.14",
