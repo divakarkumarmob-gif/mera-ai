@@ -101,8 +101,6 @@ async function startServer() {
 
     if (
       reqPath.startsWith("/api/app-key/") ||
-      reqPath.startsWith("/api/network/") ||
-      reqPath.startsWith("/api/perchance/") ||
       reqPath.startsWith("/api/gaming/freefire/helper/download") ||
       reqPath.startsWith("/api/instagram/webhook") ||
       reqPath.startsWith("/api/telegram/webhook") ||
@@ -305,8 +303,21 @@ async function startServer() {
   // WebSocket Live AI Connection Handler (Gemini Live Session)
   // ---------------------------------------------------------------------------
   wss.on("connection", (clientWs, req) => {
+    const wsClientIp =
+      (req.headers["x-forwarded-for"] as string)?.split(",")[0].trim() ||
+      req.socket.remoteAddress ||
+      "127.0.0.1";
+
+    if (appSecurityService.isIpBlocked(wsClientIp)) {
+      console.warn(`[Server] Blocked IP attempted WebSocket connection: ${wsClientIp}`);
+      try {
+        clientWs.send(JSON.stringify({ error: "ACCESS_BLOCKED", message: "Your IP is blocked." }));
+        clientWs.close(4003, "ACCESS_BLOCKED");
+      } catch {}
+      return;
+    }
+
     console.log("[Server] Client connected to live session");
-    connectedClients.add(clientWs);
 
     let isAuthorized = false;
     try {
@@ -316,16 +327,6 @@ async function startServer() {
         isAuthorized = true;
       }
     } catch {}
-
-    const authTimeout = setTimeout(() => {
-      if (!isAuthorized) {
-        console.warn("[Server] Closing unauthorized WebSocket (Auth Timeout 10s)");
-        try {
-          clientWs.send(JSON.stringify({ error: "ACCESS_LOCKED", message: "Authentication timeout. App Access Key required." }));
-          clientWs.close(4001, "UNAUTHORIZED_TIMEOUT");
-        } catch {}
-      }
-    }, 10000);
 
     const safeSend = (payload: string) => {
       try {
@@ -337,13 +338,29 @@ async function startServer() {
       }
     };
 
-    // ── Instantly sync Cloud Firestore custom animation routines to connecting client ──
-    try {
-      const initialRoutines = animationRoutineService.getRoutines();
-      safeSend(JSON.stringify({ type: "sync_animation_routines", routines: initialRoutines }));
-    } catch (e) {
-      console.warn("[Server] Initial routine sync error:", e);
+    const promoteAuthorizedSocket = () => {
+      connectedClients.add(clientWs);
+      try {
+        const initialRoutines = animationRoutineService.getRoutines();
+        safeSend(JSON.stringify({ type: "sync_animation_routines", routines: initialRoutines }));
+      } catch (e) {
+        console.warn("[Server] Initial routine sync error:", e);
+      }
+    };
+
+    if (isAuthorized) {
+      promoteAuthorizedSocket();
     }
+
+    const authTimeout = setTimeout(() => {
+      if (!isAuthorized) {
+        console.warn("[Server] Closing unauthorized WebSocket (Auth Timeout 10s)");
+        try {
+          clientWs.send(JSON.stringify({ error: "ACCESS_LOCKED", message: "Authentication timeout. App Access Key required." }));
+          clientWs.close(4001, "UNAUTHORIZED_TIMEOUT");
+        } catch {}
+      }
+    }, 10000);
 
     let currentSession: any;
     let currentSessionToken = 0;
@@ -365,7 +382,7 @@ async function startServer() {
     const createSession = async (
       voice: string, thinkingLevel: string, accurateMode: boolean, answerLength: string, googleSearchMode: boolean = true
     ) => {
-      const effectiveThinking = accurateMode || googleSearchMode ? "high" : (thinkingLevel || "high");
+      const effectiveThinking = accurateMode ? "high" : (thinkingLevel || "low");
       const systemInstruction = await buildLiveSystemInstruction({
         thinkingLevel: effectiveThinking, accurateMode, answerLength, googleSearchMode, voiceName: voice || "Aoede", });
 
@@ -422,7 +439,13 @@ async function startServer() {
       };
 
       const liveModelsToTry = [
-        "gemini-3.1-flash-live-preview", "gemini-3.6-flash-native-audio-dialog", "gemini-3.5-flash-lite-exp"];
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+        "gemini-3.1-flash-live-preview",
+        "gemini-3.6-flash-native-audio-dialog",
+        "gemini-2.5-flash-live-preview",
+        "gemini-2.0-flash-live-001",
+        "gemini-3.5-flash-lite-exp",
+      ];
 
       let newSession: any = null;
       let lastLiveError: any = null;
@@ -498,20 +521,25 @@ async function startServer() {
                   flushTranscripts(true);
                 }
 
-                // Handle Gemini Live Function Calling concurrently via Clean Modular Dispatcher
+                // Handle Gemini Live Function Calling concurrently via Clean Modular Dispatcher (with 20s timeout guard)
                 if (message.toolCall?.functionCalls) {
                   const functionResponses = await Promise.all(
                     message.toolCall.functionCalls.map(async (call: any) => {
                       let toolOutput: any;
                       try {
-                        toolOutput = await dispatchLiveToolCall(call, {
-                          sessionId,
-                          clientWs,
-                          safeSend,
-                          connectedClients,
-                          getBaileysEnabled: () => baileysEnabled,
-                          setBaileysEnabled: (v) => { baileysEnabled = v; },
-                        });
+                        toolOutput = await Promise.race([
+                          dispatchLiveToolCall(call, {
+                            sessionId,
+                            clientWs,
+                            safeSend,
+                            connectedClients,
+                            getBaileysEnabled: () => baileysEnabled,
+                            setBaileysEnabled: (v) => { baileysEnabled = v; },
+                          }),
+                          new Promise<any>((_, reject) =>
+                            setTimeout(() => reject(new Error(`Tool '${call.name}' timed out after 20s`)), 20000)
+                          ),
+                        ]);
                       } catch (toolErr: any) {
                         toolOutput = { success: false, error: toolErr?.message || String(toolErr) };
                       }
@@ -681,12 +709,20 @@ async function startServer() {
       }
 
       if (parsedData.type === "auth") {
-        const token = parsedData.token;
+        const token = typeof parsedData.token === "string" ? parsedData.token.trim() : "";
         const isAndroidHelper = parsedData.clientType === "android_helper" || parsedData.isAndroidHelper === true;
+        const activeKey = await appSecurityService.getAppKey().catch(() => null);
+        const keyRequired = Boolean(activeKey) || appSecurityService.isAppKeyRequired();
+        const matchesAppKey = !!(activeKey && token && token === activeKey);
+        const isValidToken =
+          !keyRequired ||
+          (token && appSecurityService.verifySessionToken(token)) ||
+          matchesAppKey;
 
-        if (isAndroidHelper || !appSecurityService.isAppKeyRequired() || (token && (token === "default_friday_key" || appSecurityService.verifySessionToken(token)))) {
+        if (isValidToken) {
           isAuthorized = true;
           if (authTimeout) clearTimeout(authTimeout);
+          promoteAuthorizedSocket();
           safeSend(JSON.stringify({ type: "auth_ack", ok: true }));
 
           // If this client is the Android Native Helper (Accessibility Service)
@@ -707,8 +743,26 @@ async function startServer() {
       }
 
       if (parsedData.type === "register_android_helper") {
-        isAuthorized = true;
-        if (authTimeout) clearTimeout(authTimeout);
+        const token = typeof parsedData.token === "string" ? parsedData.token.trim() : "";
+        const activeKey = await appSecurityService.getAppKey().catch(() => null);
+        const keyRequired = Boolean(activeKey) || appSecurityService.isAppKeyRequired();
+        const canAuthorize =
+          isAuthorized ||
+          !keyRequired ||
+          (token && (appSecurityService.verifySessionToken(token) || (activeKey && token === activeKey)));
+
+        if (!canAuthorize) {
+          console.warn("[Server] Blocked unauthenticated register_android_helper attempt");
+          safeSend(JSON.stringify({ error: "ACCESS_LOCKED", message: "Valid App Key or session token required." }));
+          try { clientWs.close(4001, "UNAUTHORIZED_APP_KEY"); } catch {}
+          return;
+        }
+
+        if (!isAuthorized) {
+          isAuthorized = true;
+          if (authTimeout) clearTimeout(authTimeout);
+          promoteAuthorizedSocket();
+        }
         freeFireGamingService.registerAndroidHelper(clientWs, {
           deviceName: parsedData.deviceName || "Android Phone (Accessibility)",
           model: parsedData.model || "Android 11+ Handset",

@@ -17,7 +17,7 @@ export function createSecurityRouter(): Router {
   // ── Firewall & Protection Telemetry ────────────────────────────────────────
   router.get("/api/security/firewall-stats", async (_req, res) => {
     try {
-      const stats = serverFirewallService.getStats();
+      const stats = await serverFirewallService.getFirewallStats();
       res.json({ ok: true, stats });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
@@ -130,26 +130,28 @@ export function createSecurityRouter(): Router {
   // ── Network Device Radar & Recon Endpoints ─────────────────────────────────
   router.get("/api/network/connected-devices", async (req, res) => {
     try {
-      const quick = req.query.quick === "true";
-      const devices = await networkDeviceScannerService.scanLocalSubnet(quick);
-      res.json({ ok: true, count: devices.length, devices });
+      const force = req.query.refresh === "true" || req.query.quick === "false";
+      const scan = await networkDeviceScannerService.scanConnectedDevices(force);
+      res.json({ ok: true, count: scan.devices.length, ...scan });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Network scan failed" });
     }
   });
 
-  router.get("/api/network/wifi-radar", async (_req, res) => {
+  router.get("/api/network/wifi-radar", async (req, res) => {
     try {
-      const radar = await networkDeviceScannerService.getWifiRadar();
+      const force = req.query.refresh === "true";
+      const radar = await networkDeviceScannerService.scanConnectedDevices(force);
       res.json({ ok: true, ...radar });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "WiFi radar failed" });
     }
   });
 
-  router.get("/api/network/wifi-recon", async (_req, res) => {
+  router.get("/api/network/wifi-recon", async (req, res) => {
     try {
-      const recon = await networkDeviceScannerService.performWifiRecon();
+      const force = req.query.refresh === "true";
+      const recon = await networkDeviceScannerService.scanNearbyWifiRecon(force);
       res.json({ ok: true, ...recon });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "WiFi recon failed" });
@@ -157,21 +159,63 @@ export function createSecurityRouter(): Router {
   });
 
   // ── Voice Biometrics & Security Identification ─────────────────────────────
+  router.get("/api/voice-biometrics/status", async (_req, res) => {
+    try {
+      const profiles = await voiceBiometricsService.getProfiles();
+      res.json({ ok: true, count: profiles.length, profiles });
+    } catch (e: any) {
+      res.status(500).json({ ok: false, error: e?.message || "Failed to fetch voice biometrics status" });
+    }
+  });
+
   router.get("/api/voice-biometrics/profiles", async (_req, res) => {
     try {
-      const profiles = await voiceBiometricsService.listProfiles();
+      const profiles = await voiceBiometricsService.getProfiles();
       res.json({ ok: true, profiles });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Failed to list profiles" });
     }
   });
 
+  router.post("/api/voice-biometrics/enroll", async (req, res) => {
+    try {
+      const { pin, name, relationWithDivakar, audioBase64, spokenPhrase } = req.body || {};
+      if (!pin) return res.status(400).json({ ok: false, success: false, message: "Voice PIN is required" });
+      const result = await voiceBiometricsService.enrollVoice(
+        String(pin),
+        name ? String(name) : "Boss (Divakar)",
+        relationWithDivakar ? String(relationWithDivakar) : "Boss (Self)",
+        audioBase64 ? String(audioBase64) : undefined,
+        spokenPhrase ? String(spokenPhrase) : undefined
+      );
+      res.json({ ok: result.success, ...result });
+    } catch (e: any) {
+      res.status(500).json({ ok: false, success: false, message: e?.message || "Enrollment failed" });
+    }
+  });
+
+  router.post("/api/voice-biometrics/delete", async (req, res) => {
+    try {
+      const { pin, profileId } = req.body || {};
+      if (!pin) return res.status(400).json({ ok: false, success: false, message: "Voice PIN is required" });
+      const result = await voiceBiometricsService.deleteProfile(String(pin), profileId ? String(profileId) : undefined);
+      res.json({ ok: result.success, ...result });
+    } catch (e: any) {
+      res.status(500).json({ ok: false, success: false, message: e?.message || "Delete failed" });
+    }
+  });
+
   router.post("/api/voice-biometrics/start-enroll", async (req, res) => {
     try {
-      const { name, relation, pin } = req.body || {};
-      if (!name) return res.status(400).json({ ok: false, error: "Name is required" });
-      const prompt = await voiceBiometricsService.startEnrollment(String(name), relation, pin);
-      res.json({ ok: true, ...prompt });
+      const { pin, name, relation, role } = req.body || {};
+      if (!name || !pin) return res.status(400).json({ ok: false, error: "Name and pin are required" });
+      const prompt = await voiceBiometricsService.startVoiceEnrollment(
+        String(pin),
+        String(name),
+        String(relation || "Friend"),
+        role === "boss" || role === "family" || role === "friend" ? role : "friend"
+      );
+      res.json({ ok: prompt.success, ...prompt });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Failed to start enrollment" });
     }
@@ -179,11 +223,16 @@ export function createSecurityRouter(): Router {
 
   router.post("/api/voice-biometrics/record-sample", async (req, res) => {
     try {
-      const { name, audioBase64 } = req.body || {};
-      if (!name || !audioBase64) return res.status(400).json({ ok: false, error: "Name and audio sample are required" });
-      const buffer = Buffer.from(audioBase64, "base64");
-      const result = await voiceBiometricsService.recordEnrollmentSample(String(name), buffer);
-      res.json({ ok: true, ...result });
+      const { sessionId, audioBase64, spokenPhrase } = req.body || {};
+      if (!sessionId || !audioBase64) {
+        return res.status(400).json({ ok: false, error: "sessionId and audioBase64 are required" });
+      }
+      const result = await voiceBiometricsService.recordCalibrationSample(
+        String(sessionId),
+        String(audioBase64),
+        spokenPhrase ? String(spokenPhrase) : undefined
+      );
+      res.json({ ok: result.success, ...result });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Failed to record sample" });
     }
@@ -191,10 +240,12 @@ export function createSecurityRouter(): Router {
 
   router.post("/api/voice-biometrics/delete-profile", async (req, res) => {
     try {
-      const { name } = req.body || {};
-      if (!name) return res.status(400).json({ ok: false, error: "Name is required" });
-      const result = await voiceBiometricsService.deleteProfile(String(name));
-      res.json({ ok: result });
+      const { pin, profileId, name } = req.body || {};
+      if (!pin || (!profileId && !name)) {
+        return res.status(400).json({ ok: false, error: "pin and profileId/name are required" });
+      }
+      const result = await voiceBiometricsService.deleteProfile(String(pin), String(profileId || name));
+      res.json({ ok: result.success, ...result });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Failed to delete profile" });
     }
@@ -202,10 +253,14 @@ export function createSecurityRouter(): Router {
 
   router.post("/api/voice-biometrics/update-pin", async (req, res) => {
     try {
-      const { name, pin } = req.body || {};
-      if (!name || !pin) return res.status(400).json({ ok: false, error: "Name and pin are required" });
-      const result = await voiceBiometricsService.updatePin(String(name), String(pin));
-      res.json({ ok: result });
+      const { pin, senderName, channel } = req.body || {};
+      if (!pin) return res.status(400).json({ ok: false, error: "pin is required" });
+      const result = await voiceBiometricsService.updateVoicePin(
+        String(pin),
+        senderName ? String(senderName) : "Boss (DK)",
+        channel ? String(channel) : "web"
+      );
+      res.json({ ok: result.success, ...result });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message || "Failed to update pin" });
     }
@@ -222,12 +277,13 @@ export function createSecurityRouter(): Router {
 
   router.post("/api/osint/sherlock/search", async (req, res) => {
     try {
-      const { username, siteCategories, timeout } = req.body || {};
+      const { username, sites, siteCategories, timeout } = req.body || {};
       if (!username || typeof username !== "string") {
         return res.status(400).json({ ok: false, error: "username is required" });
       }
+      const filterSites = Array.isArray(sites) ? sites : (Array.isArray(siteCategories) ? siteCategories : undefined);
       const results = await sherlockService.searchUsername(username.trim(), {
-        siteCategories: Array.isArray(siteCategories) ? siteCategories : undefined,
+        sites: filterSites,
         timeout: timeout ? Number(timeout) : 30,
       });
       res.json({ ok: true, results });
@@ -563,7 +619,7 @@ export function createSecurityRouter(): Router {
     try {
       const { password } = req.body || {};
       if (!password) return res.status(400).json({ ok: false, error: "password is required" });
-      const analysis = johnTheRipperService.analyzePasswordStrength(String(password));
+      const analysis = johnTheRipperService.analyzePassword(String(password));
       res.json({ ok: true, analysis });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });

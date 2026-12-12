@@ -73,8 +73,12 @@ class InstagramBotService {
   ];
 
   constructor() {
-    this.startBridgeProcess();
-    this.initSession();
+    // Never auto-spawn background Python bridge processes during unit/integration test runs
+    const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
+    if (!isTestEnv) {
+      this.startBridgeProcess();
+      this.initSession();
+    }
   }
 
   private startingPromise: Promise<boolean> | null = null;
@@ -152,6 +156,13 @@ class InstagramBotService {
         env: spawnEnv,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+      });
+
+      this.bridgeProcess.on("error", (err: any) => {
+        console.warn(`[InstagramBot] Bridge process spawn error (${err?.code || err?.message || err}). Python bridge disabled.`);
+        this.isBridgeReady = false;
+        this.bridgeProcess = null;
+        this.lastError = err?.message || String(err);
       });
 
       this.bridgeProcess.stdout?.on("data", (data) => {

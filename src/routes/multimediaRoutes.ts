@@ -203,11 +203,61 @@ export function createMultimediaRouter(): Router {
     }
   });
 
+  // ── YouTube Intelligence & Ask Gemini Studio ───────────────────────────────
+  router.post("/api/youtube/analyze", async (req, res) => {
+    try {
+      const { url } = req.body || {};
+      if (!url || typeof url !== "string") {
+        return res.status(400).json({ success: false, error: "YouTube URL is required" });
+      }
+      const { youtubeService } = await import("../services/youtubeService");
+      const analysis = await youtubeService.analyzeVideo(url.trim());
+      res.json({ success: true, analysis });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "YouTube analysis failed" });
+    }
+  });
+
+  router.post("/api/youtube/ask", async (req, res) => {
+    try {
+      const { url, question } = req.body || {};
+      if (!url || !question) {
+        return res.status(400).json({ success: false, error: "url and question are required" });
+      }
+      const { youtubeService } = await import("../services/youtubeService");
+      const result = await youtubeService.queryVideoTimestamp(String(url), String(question));
+      res.json({ success: true, ...result });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "YouTube Q&A failed" });
+    }
+  });
+
   // ── Perchance AI Photo Studio Endpoints ────────────────────────────────────
+  type PerchanceJobState = {
+    jobId: string;
+    status: "queued" | "running" | "completed" | "failed";
+    image?: string;
+    bytes?: number;
+    durationMs?: number;
+    livePreview?: string;
+    logs: Array<{ level: string; step: string; message: string; timestamp: string; screenshot?: string }>;
+    error?: string;
+    createdAt: number;
+  };
+  const perchanceJobs = new Map<string, PerchanceJobState>();
+
   router.get("/api/perchance/status", async (_req, res) => {
     try {
       const { perchanceService } = await import("../services/perchanceService");
-      res.json({ ok: true, status: (perchanceService as any).getStatus?.() || { ready: true } });
+      const executablePath = perchanceService.getExecutablePath();
+      const isCloud = !!(process.env.RENDER || process.env.RAILWAY_ENVIRONMENT || process.env.FLY_APP_NAME);
+      res.json({
+        ok: true,
+        isAvailable: !!executablePath,
+        executablePath,
+        isCloud,
+        engineType: executablePath ? "Puppeteer Stealth Chrome" : "Unavailable",
+      });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
     }
@@ -216,32 +266,59 @@ export function createMultimediaRouter(): Router {
   router.post("/api/perchance/jobs/create", async (req, res) => {
     try {
       const { perchanceService } = await import("../services/perchanceService");
-      const { prompt, negativePrompt, resolution, style, character, customInstructions } = req.body || {};
-      if (!prompt) return res.status(400).json({ ok: false, error: "Prompt is required" });
+      const { prompt, timeoutMs } = req.body || {};
+      if (!prompt || typeof prompt !== "string") {
+        return res.status(400).json({ ok: false, error: "Prompt is required" });
+      }
 
-      const job = await (perchanceService as any).createGenerationJob?.({
-        prompt,
-        negativePrompt,
-        resolution,
-        style,
-        character,
-        customInstructions,
-      }) || { id: "job_" + Date.now(), status: "queued" };
-      res.json({ ok: true, job });
+      // Prune old jobs to prevent unbounded memory growth
+      if (perchanceJobs.size > 25) {
+        const oldestKey = perchanceJobs.keys().next().value;
+        if (oldestKey) perchanceJobs.delete(oldestKey);
+      }
+
+      const jobId = `pch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const job: PerchanceJobState = {
+        jobId,
+        status: "running",
+        logs: [],
+        createdAt: Date.now(),
+      };
+      perchanceJobs.set(jobId, job);
+
+      void perchanceService
+        .generateImage(prompt.trim(), Number(timeoutMs) || 150000, (log) => {
+          job.logs.push(log);
+          if (log.screenshot) job.livePreview = log.screenshot;
+        })
+        .then((result) => {
+          if (result.success && result.buffer) {
+            const mime = result.mimeType || "image/jpeg";
+            job.image = `data:${mime};base64,${result.buffer.toString("base64")}`;
+            job.bytes = result.buffer.length;
+            job.durationMs = result.durationMs || Date.now() - job.createdAt;
+            if (result.livePreview) job.livePreview = result.livePreview;
+            job.status = "completed";
+          } else {
+            job.error = result.error || "Perchance generation failed";
+            job.status = "failed";
+          }
+        })
+        .catch((err: any) => {
+          job.error = err?.message || "Perchance worker error";
+          job.status = "failed";
+        });
+
+      res.json({ ok: true, jobId });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
     }
   });
 
-  router.get("/api/perchance/jobs/:jobId/status", async (req, res) => {
-    try {
-      const { perchanceService } = await import("../services/perchanceService");
-      const job = (perchanceService as any).getJobStatus?.(req.params.jobId);
-      if (!job) return res.status(404).json({ ok: false, error: "Job not found" });
-      res.json({ ok: true, job });
-    } catch (e: any) {
-      res.status(500).json({ ok: false, error: e?.message });
-    }
+  router.get("/api/perchance/jobs/:jobId/status", (req, res) => {
+    const job = perchanceJobs.get(req.params.jobId);
+    if (!job) return res.status(404).json({ ok: false, error: "Job not found" });
+    res.json({ ok: true, ...job });
   });
 
   router.get("/api/perchance/generate-stream", async (req, res) => {
@@ -250,8 +327,17 @@ export function createMultimediaRouter(): Router {
       const prompt = String(req.query.prompt || "").trim();
       if (!prompt) return res.status(400).json({ ok: false, error: "Prompt is required" });
 
-      const result = await (perchanceService as any).generateImageDirect?.(prompt) || (perchanceService as any).generateImage?.(prompt);
-      res.json({ ok: true, result });
+      const result = await perchanceService.generateImage(prompt, 120000);
+      if (result.success && result.buffer) {
+        const mime = result.mimeType || "image/jpeg";
+        return res.json({
+          ok: true,
+          image: `data:${mime};base64,${result.buffer.toString("base64")}`,
+          bytes: result.buffer.length,
+          durationMs: result.durationMs,
+        });
+      }
+      res.status(500).json({ ok: false, error: result.error || "Generation failed" });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
     }

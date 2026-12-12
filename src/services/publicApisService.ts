@@ -14,6 +14,12 @@
 
 import { instagramBotService } from "./instagramBotService";
 
+// Enforce a 12s timeout fallback on all external fetch() calls in this module so slow APIs never stall tool responses
+const fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+  const signal = init.signal || AbortSignal.timeout(12000);
+  return globalThis.fetch(input, { ...init, signal });
+};
+
 async function fetchJson(url: string, timeoutMs = 12000): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

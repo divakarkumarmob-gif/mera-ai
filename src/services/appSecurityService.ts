@@ -986,6 +986,7 @@ ya
     }
     const envKey = (process.env.APP_KEY || process.env.APP_PASSWORD || "").trim();
     if (envKey) {
+      this.cachedKey = envKey;
       return {
         appKey: envKey,
         updatedAt: 0,
@@ -1477,7 +1478,7 @@ ya
    * Checks whether app lock key verification is required
    */
   public isAppKeyRequired(): boolean {
-    return !!this.cachedKey;
+    return Boolean(this.cachedKey || (process.env.APP_KEY || process.env.APP_PASSWORD || "").trim());
   }
 }
 

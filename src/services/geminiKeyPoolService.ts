@@ -24,13 +24,14 @@
 import { GoogleGenAI } from "@google/genai";
 
 export const DEFAULT_GEMINI_MODEL_CHAIN = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3.8-flash",
-  "gemini-3.7-flash",
-  "gemini-3.6-flash",
   "gemini-3.5-flash",
-  "gemini-2.5-flash",
+  "gemini-3.6-flash",
+  "gemini-3.7-flash",
+  "gemini-3.8-flash",
 ];
 
 export type WorkloadPriority = "boss" | "background" | "public";
@@ -212,6 +213,62 @@ export class GeminiKeyPoolService {
    */
   public getClient(options: { priority?: WorkloadPriority; preferredIndex?: number } = {}): ClientAllocation {
     return this.getOptimalClient(options);
+  }
+
+  public getLiveGeminiClient(): GoogleGenAI {
+    return getLiveGeminiClient();
+  }
+
+  public getMessengerGeminiClient(): GoogleGenAI {
+    return getMessengerGeminiClient();
+  }
+
+  public getWhatsAppGeminiClient(): GoogleGenAI {
+    return getWhatsAppGeminiClient();
+  }
+
+  public getTelegramGeminiClient(): GoogleGenAI {
+    return getTelegramGeminiClient();
+  }
+
+  public getIntentGeminiClient(): GoogleGenAI {
+    return getIntentGeminiClient();
+  }
+
+  /**
+   * Returns a deduplicated list of candidate clients starting with the tier's
+   * dedicated key, followed by Tier 4 fallback and remaining healthy pool keys.
+   */
+  public getTierCandidateClients(
+    tier: "live" | "messenger" | "intent" | "fallback"
+  ): Array<{ client: GoogleGenAI; apiKey: string; keyIndex: number }> {
+    const primary = getKeyForService(tier);
+    const fallback = getKeyForService("fallback");
+    const seenKeys = new Set<string>();
+    const candidates: Array<{ client: GoogleGenAI; apiKey: string; keyIndex: number }> = [];
+
+    const pushCandidate = (apiKey: string, client: GoogleGenAI, keyIndex: number) => {
+      const clean = (apiKey || "").trim();
+      if (!clean || seenKeys.has(clean)) return;
+      seenKeys.add(clean);
+      candidates.push({ client, apiKey: clean, keyIndex });
+    };
+
+    const matchIndex = (key: string) => this.keys.findIndex((k) => k.apiKey === key);
+    pushCandidate(primary.apiKey, primary.client, matchIndex(primary.apiKey));
+    pushCandidate(fallback.apiKey, fallback.client, matchIndex(fallback.apiKey));
+
+    const now = Date.now();
+    for (const k of this.keys) {
+      if (now >= k.coolingDownUntil && k.dailyCount < this.HARD_DAILY_CAP) {
+        pushCandidate(k.apiKey, k.client, k.index);
+      }
+    }
+    // Include even cooling keys at the very end as last resort if nothing else succeeded
+    for (const k of this.keys) {
+      pushCandidate(k.apiKey, k.client, k.index);
+    }
+    return candidates;
   }
 
   /**
