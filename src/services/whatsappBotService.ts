@@ -128,11 +128,14 @@ class WhatsAppBotService {
       const inWindow = (h === 8) || (h === 9 && m <= 30);
       if (!inWindow) return;
 
+      const { whatsappGirlfriendEngine } = await import("./whatsapp/whatsappGirlfriendEngine");
+      // Skip candidate lookup altogether if no WhatsApp chat has GF mode active
+      if (!whatsappGirlfriendEngine.hasActiveGirlfriendSession()) return;
+
       const { girlfriendProfileService } = await import("./girlfriendProfileService");
       const candidates = await girlfriendProfileService.listMorningRecapCandidates();
       // WhatsApp jids only (Telegram numeric chatIds are handled by telegramBotService),
       // AND only chats with GF mode ACTIVE right now — normal mode me kuch nahi jayega.
-      const { whatsappGirlfriendEngine } = await import("./whatsapp/whatsappGirlfriendEngine");
       const mine = candidates
         .filter((c) => String(c.jid || "").includes("@"))
         .filter((c) => {
@@ -168,11 +171,14 @@ class WhatsAppBotService {
       const inWindow = h === 23 || h === 0 || (h === 1 && m <= 30);
       if (!inWindow) return;
 
+      const { whatsappGirlfriendEngine } = await import("./whatsapp/whatsappGirlfriendEngine");
+      // Skip candidate lookup altogether if no WhatsApp chat has GF mode active
+      if (!whatsappGirlfriendEngine.hasActiveGirlfriendSession()) return;
+
       const { girlfriendProfileService } = await import("./girlfriendProfileService");
       const candidates = await girlfriendProfileService.listIntimacyNudgeCandidates();
       // WhatsApp jids only (Telegram numeric chatIds are handled by telegramBotService),
       // AND only chats with GF mode ACTIVE right now — normal mode me kuch nahi jayega.
-      const { whatsappGirlfriendEngine } = await import("./whatsapp/whatsappGirlfriendEngine");
       const waOnly = candidates
         .filter((c) => String(c.jid || "").includes("@"))
         .filter((c) => {

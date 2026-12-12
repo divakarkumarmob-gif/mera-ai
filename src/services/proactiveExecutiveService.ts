@@ -454,8 +454,7 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
     }, 15000);
   }
 
-  private async cronTick(): Promise<void> {
-    const now = new Date();
+  public async cronTick(now: Date = new Date()): Promise<void> {
     // Use IST timezone (Asia/Kolkata)
     const istTimeStr = now.toLocaleTimeString("en-US", { timeZone: "Asia/Kolkata", hour12: false });
     const istDateStr = now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // YYYY-MM-DD
@@ -484,11 +483,12 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
     }
 
     // 2. Hourly Unanswered Messages Sentinel (Between 9 AM and 10 PM IST)
-    const nowTs = Date.now();
+    const nowTs = now.getTime();
     if (hour >= 9 && hour <= 22 && nowTs - this.lastUnansweredAlertTs > 60 * 60 * 1000) {
+      // Stamp cooldown before querying so zero-result checks and slow runs never re-poll every 60s
+      this.lastUnansweredAlertTs = nowTs;
       const res = await this.checkPendingUnansweredMessages(3);
       if (res.count > 0) {
-        this.lastUnansweredAlertTs = nowTs;
         console.log(`[ProactiveExecutive] 📬 Unanswered messages detected (${res.count} pending). Sending sentinel alert...`);
         await this.broadcastToBoss(`⚠️ *Unanswered Messages Reminder:*\n\n${res.formattedSummary}`);
       }
