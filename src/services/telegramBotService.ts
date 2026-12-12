@@ -2297,7 +2297,14 @@ Provide a 2-4 sentence executive digest of main topics, project updates, member 
     }));
     const chatGptRecallContext = isOwner ? await chatGptMemoryEngine.recallRelevantMemories(messageText, recentTgTurns) : "";
 
+    const { accurateTimeService } = await import("./accurateTimeService");
+    const istTimeInfo = await accurateTimeService.getAccurateDateTime("Asia/Kolkata");
+
     const prompt = `YOU ARE FRIDAY: DK's (Divakar Kumar) ultra-intelligent, loyal, warm, human-like AI companion.
+
+REAL-TIME TEMPORAL GROUNDING (IST — INTERNET SYNCED):
+• CURRENT TIME (IST): ${istTimeInfo.currentTime} | DATE: ${istTimeInfo.currentDate} | DAY: ${istTimeInfo.dayOfWeek} | YEAR: ${istTimeInfo.year} | Timezone: Asia/Kolkata
+• When asked for time, date, day, or another city's time, call 'get_current_time' (when available) or use the exact synced IST values above.
 
 ${directivesContext}
 

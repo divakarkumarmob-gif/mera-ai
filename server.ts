@@ -41,6 +41,7 @@ import { proactiveExecutiveService } from "./src/services/proactiveExecutiveServ
 import { humanCompanionService } from "./src/services/humanCompanionService";
 
 import { animationRoutineService } from "./src/services/animationRoutineService";
+import { accurateTimeService } from "./src/services/accurateTimeService";
 
 // Clean modular live AI & route subsystems
 import { fridayFunctionDeclarations } from "./src/live/liveToolDeclarations";
@@ -993,7 +994,8 @@ async function startServer() {
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`[Server] Friday Clean Architecture Server running on http://0.0.0.0:${PORT}`);
 
-    // ── Boot 24/7 Automated Executive & Human Companion Daemons (Render Active) ──
+    // ── Boot Internet Clock Sync & 24/7 Automated Daemons ──
+    accurateTimeService.startAutoSync();
     proactiveExecutiveService.startBackgroundExecutiveCronDaemon();
     humanCompanionService.start();
 

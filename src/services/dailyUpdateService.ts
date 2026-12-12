@@ -3,6 +3,7 @@ import { db } from "./firebaseAdmin";
 import { vectorMemoryService } from "./vectorMemoryService";
 import { memoryNotificationService } from "./memoryNotificationService";
 import { encryptData, decryptData } from "../utils/cryptoVault";
+import { accurateTimeService } from "./accurateTimeService";
 
 // ---------------------------------------------------------------------------
 // Daily Update system.
@@ -56,13 +57,13 @@ const AFFIRMATIVE_WORDS = new Set([
 
 /** Today's date string in IST (e.g. "2026-08-23"), used as the daily doc id. */
 export function todayIST(): string {
-  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // YYYY-MM-DD
+  return accurateTimeService.now().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // YYYY-MM-DD
 }
 
 /** Resolves relative date words (aaj/kal/parso...) DK might use in voice, to an IST date string. */
 export function resolveRelativeDateIST(dateWord: string): string {
   const normalized = (dateWord || "").trim().toLowerCase();
-  const now = new Date();
+  const now = accurateTimeService.now();
   const istNow = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
 
   let daysAgo = 0;
@@ -125,7 +126,7 @@ class DailyUpdateService {
    */
   public async appendUpdate(text: string, isOverwrite: boolean = false): Promise<DailyUpdateEntry> {
     const date = todayIST();
-    const now = Date.now();
+    const now = accurateTimeService.now().getTime();
     const cleanText = text.trim();
 
     // Query active document

@@ -8,6 +8,7 @@ import { toolsEngine } from "../services/toolsEngine";
 import { liveCircadianSessionService } from "../services/liveCircadianSessionService";
 
 import { fridayModeService } from "../services/fridayModeService";
+import { accurateTimeService } from "../services/accurateTimeService";
 
 export interface SystemPromptOptions {
   thinkingLevel?: string;
@@ -31,12 +32,9 @@ export async function buildLiveSystemInstruction(options: SystemPromptOptions = 
     ? `GRAMMAR RULE (CRITICAL): Aap MALE voice (${voiceName}) mein bol rahe ho. Isliye HAMESHA masculine Hindi grammar use karo: "main sun raha hoon" (NOT rahi), "kar raha hoon" (NOT rahi), "bol raha hoon" (NOT rahi), "ready hoon", "aaya hoon". Kabhi bhi feminine endings (-i, -rahi, -gayi) mat use karo apne liye.`
     : `GRAMMAR RULE: Aap FEMALE voice (${voiceName}) mein bol rahi ho. Feminine Hindi grammar use karo: "main sun rahi hoon", "kar rahi hoon", "bol rahi hoon".`;
 
-  const nowIST = new Date();
-  const istDateStr = nowIST.toLocaleString("en-IN", {
-    timeZone: "Asia/Kolkata",
-    dateStyle: "full",
-    timeStyle: "medium",
-  });
+  const nowIST = await accurateTimeService.ensureSyncedNow();
+  const istInfo = accurateTimeService.formatDateTime(nowIST, "Asia/Kolkata");
+  const istDateStr = `${istInfo.currentDate} at ${istInfo.currentTime}`;
 
   const [
     memoryContext,
@@ -96,9 +94,9 @@ CORE IDENTITY & EMOTIONAL COMPANION MANDATE:
 - ${grammarNote}
 
 ============================================================
-REAL-TIME TEMPORAL GROUNDING (IST):
-• CURRENT REAL-TIME (IST): ${istDateStr} | Year: ${nowIST.getFullYear()} | Timezone: Asia/Kolkata
-• For current time/date questions, speak the exact time directly from above (${istDateStr}).
+REAL-TIME TEMPORAL GROUNDING (IST — INTERNET SYNCED):
+• SESSION START TIME (IST): ${istDateStr} | Day: ${istInfo.dayOfWeek} | Year: ${istInfo.year} | Timezone: Asia/Kolkata
+• CRITICAL TIME/DATE/DAY MANDATE: Whenever DK asks for the current time, today's date, or today's day ("abhi time kya hua?", "kya baj rahe hain?", "aaj ki date kya hai?", "aaj kaun sa din hai?", "time batao", or time in any city): ALWAYS call 'get_current_time' tool first so you speak the exact real-time clock, date, and day instead of guessing or relying on stale session-start time!
 • For Indian festivals, dates & holidays ("Diwali kab hai?", "Holi kab hai?", "Chhath puja kab hai?", "Agla tyohar kab hai?", "Upcoming holidays"): ALWAYS call 'get_public_holidays' with festivalQuery!
 • For live GPS / current location / family tracking ("meri location kya hai?", "current location batao", "main kahan hoon?", "bhai kahan hai?", "papa kahan hain?"): ALWAYS call 'get_family_device_location'!
 • For live cricket, weather, trains, news, or deals, call the respective tools.

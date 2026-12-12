@@ -2,6 +2,7 @@ import { db } from "./firebaseAdmin";
 import { GoogleGenAI } from "@google/genai";
 import { memoryEngine, SessionMessage } from "./memoryEngine";
 import { liveScratchService } from "./liveScratchService";
+import { accurateTimeService } from "./accurateTimeService";
 
 /**
  * Live Circadian Session Service for Friday AI (Gemini Live Audio / WebSocket).
@@ -53,7 +54,7 @@ class LiveCircadianSessionService {
    * Calculates the circadian cycle ID anchored at 03:00 AM IST (Asia/Kolkata).
    * E.g. 03:00 AM on 2026-10-04 to 02:59:59 AM on 2026-10-05 belongs to "2026-10-04".
    */
-  public getCircadianCycleId(now: Date = new Date()): string {
+  public getCircadianCycleId(now: Date = accurateTimeService.now()): string {
     const istNow = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
     const hours = istNow.getHours();
     const d = new Date(istNow);
@@ -128,7 +129,7 @@ class LiveCircadianSessionService {
    * Returns time until the next 03:00 AM IST cycle marker.
    */
   public getNextResetInfo(): { nextResetDateIST: string; msRemaining: number; humanHoursRemaining: string } {
-    const now = new Date();
+    const now = accurateTimeService.now();
     const istNow = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
     const nextReset = new Date(istNow);
 

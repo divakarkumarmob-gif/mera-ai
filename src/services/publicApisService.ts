@@ -45,6 +45,7 @@ import { networkDeviceScannerService } from "./networkDeviceScannerService";
 import { googleMapsService } from "./googleMapsService";
 import { jioSaavnService } from "./jioSaavnService";
 import { youtubeMusicService } from "./youtubeMusicService";
+import { accurateTimeService } from "./accurateTimeService";
 
 class PublicApisService {
   // 1. Weather — Powered by WeatherAPI.com (with Open-Meteo fallback)
@@ -618,8 +619,9 @@ class PublicApisService {
 
   // 24. Public holidays & Comprehensive Indian Festivals Engine (Accurate Multi-Year & Lunar/Solar Calendar)
   public async getUpcomingFestivalsAndHolidays(festivalQuery?: string, year?: number): Promise<any> {
-    const today = new Date();
-    const currentYear = year || today.getFullYear();
+    const today = await accurateTimeService.ensureSyncedNow();
+    const istTodayInfo = accurateTimeService.formatDateTime(today, "Asia/Kolkata");
+    const currentYear = year || istTodayInfo.year;
     const q = (festivalQuery || "").trim().toLowerCase();
 
     // Multi-Year Verified Indian Festivals Master Database (2025 - 2027)
@@ -705,15 +707,14 @@ class PublicApisService {
     // Helper: calculate days remaining and formatted date
     const enrichFestival = (fest: any) => {
       const festDate = new Date(`${fest.date}T00:00:00+05:30`);
-      const todayIST = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-      todayIST.setHours(0, 0, 0, 0);
+      const todayMidnight = new Date(`${istTodayInfo.isoDate}T00:00:00+05:30`);
 
-      const diffMs = festDate.getTime() - todayIST.getTime();
+      const diffMs = festDate.getTime() - todayMidnight.getTime();
       const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
-      
+
       const dayNames = ["Sunday (रविवार)", "Monday (सोमवार)", "Tuesday (मंगलवार)", "Wednesday (बुधवार)", "Thursday (गुरुवार)", "Friday (शुक्रवार)", "Saturday (शनिवार)"];
-      const dayOfWeek = dayNames[festDate.getDay()];
-      const dateFormatted = festDate.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+      const dayOfWeek = dayNames[new Date(`${fest.date}T12:00:00Z`).getUTCDay()];
+      const dateFormatted = festDate.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "long", year: "numeric" });
 
       let timingLabel = "";
       if (diffDays === 0) timingLabel = "🎉 Aaj hi hai! (Today)";
@@ -808,7 +809,8 @@ class PublicApisService {
 
   // 24b. Public holidays — Nager.Date + Comprehensive Indian Festivals fallback
   public async getPublicHolidays(countryCode?: string, year?: number): Promise<any> {
-    const yr = year || new Date().getFullYear();
+    const today = await accurateTimeService.ensureSyncedNow();
+    const yr = year || accurateTimeService.formatDateTime(today, "Asia/Kolkata").year;
     const code = (countryCode || "IN").toUpperCase();
 
     if (code === "IN") {

@@ -559,6 +559,20 @@ export class SemanticIntentEngine {
         }
       },
       {
+        name: "get_current_time",
+        description: "Get the accurate real-time internet-synced current time, date, day of week, and year for IST (India) or any requested city/timezone. ALWAYS call this tool when Boss asks 'abhi time kya hua', 'kya baj rahe hain', 'aaj kaun sa din hai', 'date kya hai', 'tarikh kya hai', or time in another city.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            timezoneOrCity: {
+              type: "STRING",
+              description: "Optional city or IANA timezone (defaults to 'Asia/Kolkata' for IST)"
+            }
+          },
+          required: []
+        }
+      },
+      {
         name: "get_upcoming_festivals_and_holidays",
         description: "Get accurate dates, countdown, and details for Indian festivals and holidays (Diwali, Holi, Chhath Puja, Raksha Bandhan, Eid-ul-Fitr, Eid-ul-Adha, Navratri, Dussehra, Maha Shivratri, Krishna Janmashtami, Ganesh Chaturthi, Christmas, Republic Day, Independence Day). Use when Boss asks 'Diwali kab hai?', 'Holi kab hai?', 'Chhath puja kab hai?', 'agla tyohar kab hai', 'upcoming holidays', 'aaj koi tyohar hai'.",
         parameters: {
@@ -1266,6 +1280,13 @@ export class SemanticIntentEngine {
         const queryTarget = String(args?.personNameOrLabel || "boss").trim();
         const res = await deviceLocationTrackerService.getDeviceLocation(queryTarget);
         return res;
+      }
+
+      if (toolName === "get_current_time" || toolName === "get_time" || toolName === "get_live_clock") {
+        const { accurateTimeService } = await import("./accurateTimeService");
+        return await accurateTimeService.getAccurateDateTime(
+          args?.timezoneOrCity ? String(args.timezoneOrCity) : undefined
+        );
       }
 
       if (toolName === "get_upcoming_festivals_and_holidays" || toolName === "get_public_holidays") {

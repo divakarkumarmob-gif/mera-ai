@@ -40,6 +40,7 @@ import { ecommerceOrderService } from "../services/ecommerceOrderService";
 import { autonomousBuyerService } from "../services/autonomousBuyerService";
 import { freeFireGamingService } from "../services/freeFireGamingService";
 import { animationRoutineService } from "../services/animationRoutineService";
+import { accurateTimeService } from "../services/accurateTimeService";
 
 export interface ToolDispatchContext {
   sessionId: string;
@@ -932,17 +933,8 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     result = { success: false, message: `Wikipedia fetch fail hui: ${e?.message || e}` };
                   }
                 } else if (call.name === "get_current_time" || call.name === "get_time" || call.name === "get_live_clock") {
-                  const now = new Date();
-                  const istTime = now.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
-                  const istDate = now.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
-                  result = {
-                    success: true,
-                    currentTime: istTime,
-                    currentDate: istDate,
-                    timezone: "Asia/Kolkata (Indian Standard Time)",
-                    timestamp: now.getTime(),
-                    message: `Boss, abhi theek ${istTime} ho rahe hain, aaj ${istDate} hai.`,
-                  };
+                  const tzOrCity = call.args?.timezoneOrCity ? String(call.args.timezoneOrCity) : undefined;
+                  result = await accurateTimeService.getAccurateDateTime(tzOrCity);
                 } else if (call.name === "get_wikiquote_summary") {
                   const { person } = call.args || {};
                   try {

@@ -1,4 +1,5 @@
 import { db } from "./firebaseAdmin";
+import { accurateTimeService } from "./accurateTimeService";
 
 export interface BossRoutineSlot {
   id: string;
@@ -63,7 +64,7 @@ class BossRoutineService {
   /**
    * Returns current IST time (hours & minutes) safely.
    */
-  public getISTTime(date: Date = new Date()): { hours: number; minutes: number; timeStr: string; dateStr: string } {
+  public getISTTime(date: Date = accurateTimeService.now()): { hours: number; minutes: number; timeStr: string; dateStr: string } {
     const istString = date.toLocaleString("en-US", { timeZone: "Asia/Kolkata", hour12: false });
     const istDate = new Date(istString);
     const hours = istDate.getHours();
@@ -105,7 +106,7 @@ class BossRoutineService {
   /**
    * Matches current IST time against user-defined routine slots.
    */
-  public getCurrentHabit(date: Date = new Date()): {
+  public getCurrentHabit(date: Date = accurateTimeService.now()): {
     currentSlot: BossRoutineSlot | null;
     nextSlot?: BossRoutineSlot | null;
     istTimeStr: string;
