@@ -13,6 +13,14 @@ export class WhatsAppGirlfriendEngine {
     return this.girlfriendSessions.size > 0 && this.isOnlineActive;
   }
 
+  public hasActiveGirlfriendSession(): boolean {
+    const now = Date.now();
+    for (const s of this.girlfriendSessions.values()) {
+      if (now <= s.expiresAt) return true;
+    }
+    return false;
+  }
+
   public triggerGirlfriendOnlinePresence(sock: any, jid?: string) {
     if (!sock) return;
 

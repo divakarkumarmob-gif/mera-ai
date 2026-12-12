@@ -119,6 +119,13 @@ class TelegramBotService {
   private gfSextState: Map<number, any> = new Map();
   private gfTickerStarted = false;
 
+  public hasActiveGirlfriendSession(): boolean {
+    for (const chatId of Array.from(this.girlfriendSessions.keys())) {
+      if (this.isGirlfriendModeActive(chatId)) return true;
+    }
+    return false;
+  }
+
   public isGirlfriendModeActive(chatId: number): boolean {
     const session = this.girlfriendSessions.get(chatId);
     if (!session) return false;
@@ -277,6 +284,7 @@ class TelegramBotService {
       const h = ist.getHours();
       const m = ist.getMinutes();
       if (!(h === 23 || h === 0 || (h === 1 && m <= 30))) return;
+      if (!this.hasActiveGirlfriendSession()) return;
       const candidates = await girlfriendProfileService.listIntimacyNudgeCandidates();
       // Telegram chats only + GF mode ACTIVE right now — normal mode me kuch nahi jayega
       const mine = candidates
@@ -319,6 +327,7 @@ class TelegramBotService {
       const h = ist.getHours();
       const m = ist.getMinutes();
       if (!(h === 8 || (h === 9 && m <= 30))) return;
+      if (!this.hasActiveGirlfriendSession()) return;
       const candidates = await girlfriendProfileService.listMorningRecapCandidates();
       // Telegram chats only + GF mode ACTIVE right now — normal mode me kuch nahi jayega
       const mine = candidates
