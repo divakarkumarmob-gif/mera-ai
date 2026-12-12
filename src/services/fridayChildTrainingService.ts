@@ -1,4 +1,4 @@
-import { getFirestore } from "firebase-admin/firestore";
+import { db } from "./firebaseAdmin";
 
 export interface TrainingLesson {
   id: string;
@@ -73,7 +73,7 @@ class FridayChildTrainingService {
   private activeDrill: { situation: string; startedAt: number } | null = null;
 
   private getCollection() {
-    return getFirestore().collection(COLLECTION_NAME);
+    return db.collection(COLLECTION_NAME);
   }
 
   /**

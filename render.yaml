@@ -10,11 +10,9 @@ services:
         value: "true"
       - key: GEMINI_API_KEY
         sync: false
-      - key: FIREBASE_PROJECT_ID
+      - key: TURSO_DATABASE_URL
         sync: false
-      - key: FIREBASE_CLIENT_EMAIL
-        sync: false
-      - key: FIREBASE_PRIVATE_KEY
+      - key: TURSO_AUTH_TOKEN
         sync: false
       - key: ENCRYPTION_KEY
         sync: false

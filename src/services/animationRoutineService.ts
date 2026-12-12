@@ -8,7 +8,6 @@
  */
 
 import { db } from "./firebaseAdmin";
-import { getFirestore } from "firebase-admin/firestore";
 import { telegramBotService } from "./telegramBotService";
 
 export interface AnimationRoutineDoc {
@@ -37,8 +36,7 @@ class AnimationRoutineService {
 
   private getCollection() {
     try {
-      if (db) return db.collection(COLLECTION_NAME);
-      return getFirestore().collection(COLLECTION_NAME);
+      return db ? db.collection(COLLECTION_NAME) : null;
     } catch {
       return null;
     }
