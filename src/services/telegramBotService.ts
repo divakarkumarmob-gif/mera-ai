@@ -2460,9 +2460,13 @@ This format MUST be used:
 
     const currentMode = isOwner ? await fridayModeService.getMode() : "mode_a";
     const isModeB = currentMode === "mode_b";
+    const { getBossCircadianPhase, getIntimateNakhreFallback } = await import("./bossCircadianMoodService");
+    const circadianPhase = isOwner && !groupInfo ? getBossCircadianPhase() : null;
+    const allowBossIntimate = Boolean(isOwner && !groupInfo && circadianPhase?.allowIntimateCompliance);
+    const isExplicitMsg = fridayModeService.isUncensoredExplicitSexualContent(messageText);
 
-    // ── Normal Mode (Mode A) Cleanliness Law: Zero uncensored dirty talk. Deflect with "Main nahi samjha Boss"
-    if (!isModeB && fridayModeService.isUncensoredExplicitSexualContent(messageText)) {
+    // ── Normal Mode (Mode A) Cleanliness Law: Zero uncensored dirty talk (except Boss 10 PM - 5 AM IST).
+    if (!isModeB && !allowBossIntimate && isExplicitMsg) {
       console.log(`[TelegramBot] Explicit sexual dirty talk detected in Normal Mode. Deflecting with 'Main nahi samjha Boss'.`);
       const deflectMsg = isOwner
         ? "Main nahi samjha Boss. Kripya bataiye main aapki kya madad kar sakti hoon?"
@@ -2470,6 +2474,10 @@ This format MUST be used:
       TelegramBotService.recordChatTurn(chatId, "Friday (You)", deflectMsg);
       return deflectMsg;
     }
+
+    const effectivePrompt = circadianPhase?.isEveningOrNightPersona
+      ? `${prompt}\n${circadianPhase.promptAddendum}`
+      : prompt;
 
     const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
       Promise.race([
@@ -2480,14 +2488,16 @@ This format MUST be used:
     const { semanticIntentEngine } = await import("./semanticIntentEngine");
     const functionDeclarations = isOwner ? semanticIntentEngine.getBossFunctionDeclarations() : [];
 
-    // ── IF FRIDAY MODE B: Direct 100% Uncensored Open Models (Zero Gemini) ────
-    if (isOwner && currentMode === "mode_b") {
+    // ── IF FRIDAY MODE B OR NIGHT INTIMATE/EXPLICIT BOSS DM (10 PM – 5 AM IST): Uncensored Routing ────
+    if (isOwner && (currentMode === "mode_b" || (allowBossIntimate && isExplicitMsg))) {
       const uncensoredReply = await fridayModeService.queryUncensoredEngine({
-        systemInstruction: `You are Friday AI, DK's (Divakar Kumar) personal super-intelligence on Telegram. Address him as Boss.\n${directivesContext}\n${trainingContext}\n${bossStyleContext}`,
+        systemInstruction: `You are Friday AI, DK's (Divakar Kumar) personal super-intelligence on Telegram. Address him warmly.\n${circadianPhase?.promptAddendum || ""}\n${directivesContext}\n${trainingContext}\n${bossStyleContext}`,
         userMessage: messageText,
+        includeModeBAddendum: currentMode === "mode_b",
       });
-      if (uncensoredReply) {
-        const replaced = bossDirectivesService.applyWordReplacements(uncensoredReply);
+      const resolvedUncensored = uncensoredReply || (allowBossIntimate && isExplicitMsg ? getIntimateNakhreFallback() : null);
+      if (resolvedUncensored) {
+        const replaced = bossDirectivesService.applyWordReplacements(resolvedUncensored);
         const finalReply = await aiAdvancedLearningService.runConstitutionalCritique(replaced, { isToBoss: isOwner });
         const { cleanText } = machineUnlearningSentinel.scrubRoboticArtifacts(finalReply);
         cognitiveScaffoldingEngine.addMasteryPoints(2).catch(() => {});
@@ -2511,8 +2521,9 @@ This format MUST be used:
             model,
             history: tgHistory,
             config: {
-              systemInstruction: prompt,
+              systemInstruction: effectivePrompt,
               tools: [{ functionDeclarations }],
+              ...(allowBossIntimate ? { safetySettings: UNCENSORED_SAFETY_SETTINGS as any } : {}),
             },
           });
 
@@ -2564,7 +2575,7 @@ This format MUST be used:
           const chat = ai.chats.create({
             model,
             history: tgHistory,
-            config: { systemInstruction: prompt },
+            config: { systemInstruction: effectivePrompt },
           });
           const response = await withTimeout(
             chat.sendMessage({ message: turnInput }),
@@ -2578,7 +2589,7 @@ This format MUST be used:
           const replaced = bossDirectivesService.applyWordReplacements(reply);
           const finalReply = await aiAdvancedLearningService.runConstitutionalCritique(replaced, { isToBoss: isOwner });
           const { cleanText } = machineUnlearningSentinel.scrubRoboticArtifacts(finalReply);
-          if (!isModeB && fridayModeService.isUncensoredExplicitSexualContent(cleanText)) {
+          if (!isModeB && !allowBossIntimate && fridayModeService.isUncensoredExplicitSexualContent(cleanText)) {
             const deflectMsg = isOwner
               ? "Main nahi samjha Boss. Kripya bataiye main aapki kya madad kar sakti hoon?"
               : `Main nahi samjhi ${senderName} ji. Kripya bataiye main aapki kya madad kar sakti hoon?`;

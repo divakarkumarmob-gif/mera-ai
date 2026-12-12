@@ -93,8 +93,11 @@ class FridayModeService {
     systemInstruction: string;
     userMessage: string;
     conversationHistory?: Array<{ role: string; text: string }>;
+    includeModeBAddendum?: boolean;
   }): Promise<string | null> {
-    const fullSystem = `${options.systemInstruction}\n${this.getModeBPromptAddendum()}`;
+    const fullSystem = options.includeModeBAddendum === false
+      ? options.systemInstruction
+      : `${options.systemInstruction}\n${this.getModeBPromptAddendum()}`;
 
     const isInvalidAiText = (t?: string | null): boolean => {
       if (!t || !t.trim()) return true;

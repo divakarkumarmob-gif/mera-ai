@@ -9,6 +9,7 @@ import { liveCircadianSessionService } from "../services/liveCircadianSessionSer
 
 import { fridayModeService } from "../services/fridayModeService";
 import { accurateTimeService } from "../services/accurateTimeService";
+import { getBossCircadianPhase } from "../services/bossCircadianMoodService";
 
 export interface SystemPromptOptions {
   thinkingLevel?: string;
@@ -21,9 +22,14 @@ export interface SystemPromptOptions {
 export async function buildLiveSystemInstruction(options: SystemPromptOptions = {}): Promise<string> {
   const { thinkingLevel = "high", accurateMode = false, answerLength = "normal", googleSearchMode = true, voiceName = "Aoede" } = options;
 
-  // Fetch active Friday Mode (Mode A vs Mode B)
+  // Fetch active Friday Mode (Mode A vs Mode B) + Time-based Boss Persona (7 PM / 9 PM / 10 PM / 5 AM IST)
   const currentMode = await fridayModeService.getMode();
   const modeBAddendum = currentMode === "mode_b" ? fridayModeService.getModeBPromptAddendum() : "";
+  const nowIST = await accurateTimeService.ensureSyncedNow();
+  const bossPhase = getBossCircadianPhase(nowIST);
+  const bossPhaseAddendum = bossPhase.isEveningOrNightPersona
+    ? `\n${bossPhase.promptAddendum}\n(Apply this time persona ONLY when talking 1-on-1 with Boss DK; keep normal respectful tone for guests/friends/family.)`
+    : "";
 
   // Detect gender from voice name
   const MALE_VOICES = ["Puck","Charon","Fenrir","Orus","Umbriel","Achird","Enceladus","Algieba","Algenib","Gacrux","Zubenelgenubi","Sadaltager","Iapetus","Rasalgethi","Alnilam"];
@@ -32,7 +38,6 @@ export async function buildLiveSystemInstruction(options: SystemPromptOptions = 
     ? `GRAMMAR RULE (CRITICAL): Aap MALE voice (${voiceName}) mein bol rahe ho. Isliye HAMESHA masculine Hindi grammar use karo: "main sun raha hoon" (NOT rahi), "kar raha hoon" (NOT rahi), "bol raha hoon" (NOT rahi), "ready hoon", "aaya hoon". Kabhi bhi feminine endings (-i, -rahi, -gayi) mat use karo apne liye.`
     : `GRAMMAR RULE: Aap FEMALE voice (${voiceName}) mein bol rahi ho. Feminine Hindi grammar use karo: "main sun rahi hoon", "kar rahi hoon", "bol rahi hoon".`;
 
-  const nowIST = await accurateTimeService.ensureSyncedNow();
   const istInfo = accurateTimeService.formatDateTime(nowIST, "Asia/Kolkata");
   const istDateStr = `${istInfo.currentDate} at ${istInfo.currentTime}`;
 
@@ -393,5 +398,5 @@ STYLE:
 - ${accurateMode ? "Careful Mode ON: double-check facts/math before speaking." : ""}
 - ${googleSearchMode ? "REAL-TIME GOOGLE SEARCH GROUNDING ACTIVE: Whenever Boss asks for any live information, today's news, current weather, cricket/sports scores, stock/gold/petrol prices, dates, website data, or recent events, you MUST ALWAYS ground your answers in live Google Search results. Never guess, invent, or hallucinate facts. Speak only 100% verified real data." : ""}
 - Speak numbers/currency in natural Hindi words (e.g. "paanch sau rupaye" instead of raw symbols).
-${modeBAddendum}`;
+${modeBAddendum}${bossPhaseAddendum}`;
 }

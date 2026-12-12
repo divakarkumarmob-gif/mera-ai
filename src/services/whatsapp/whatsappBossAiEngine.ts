@@ -1710,31 +1710,38 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
     ];
 
     const { fridayModeService } = await import("../fridayModeService");
+    const { getBossCircadianPhase, getIntimateNakhreFallback } = await import("../bossCircadianMoodService");
     const currentMode = await fridayModeService.getMode();
     const isModeB = currentMode === "mode_b";
+    const circadianPhase = getBossCircadianPhase();
+    const effectiveSessionMode = `${currentMode}:${circadianPhase.id}`;
+    const isExplicitBossText = fridayModeService.isUncensoredExplicitSexualContent(messageText);
 
-    // ── Normal Mode (Mode A) Cleanliness Law: Zero uncensored dirty talk. Deflect with "Main nahi samjha Boss"
-    if (!isModeB && fridayModeService.isUncensoredExplicitSexualContent(messageText)) {
-      console.log(`[WhatsAppBossAI] Explicit sexual dirty talk detected in Normal Mode. Deflecting with 'Main nahi samjha Boss'.`);
+    // ── Normal Mode (Mode A, 05:00 AM – 10:00 PM IST) Cleanliness Law: Zero uncensored dirty talk.
+    if (!isModeB && !circadianPhase.allowIntimateCompliance && isExplicitBossText) {
+      console.log(`[WhatsAppBossAI] Explicit sexual dirty talk detected in Normal Mode (${circadianPhase.id}). Deflecting with 'Main nahi samjha Boss'.`);
       return "Main nahi samjha Boss. Kripya bataiye main aapki kya madad kar sakti hoon?";
     }
 
     const modeBAddendum = isModeB
       ? fridayModeService.getModeBPromptAddendum()
-      : `
+      : circadianPhase.isEveningOrNightPersona
+        ? circadianPhase.promptAddendum
+        : `
 [🛡️ NORMAL MODE (MODE A) SANCTITY & EXECUTIVE ASSISTANT LAW]:
 1. When in Mode A (Normal Mode), you are Divakar Kumar's (DK / Boss) dignified, sharp, highly intelligent, and factual AI Executive Assistant.
 2. Address him respectfully and warmly as 'Boss' or 'DK Boss'.
 3. You must NEVER use dirty words, vulgar slang or engage in erotic/sexual talk in Normal Mode.
 4. You must NOT act like a clingy or preachy girlfriend in Normal Mode, and do NOT make up assumptions about life exams or personal schedules unless Boss explicitly mentions them.
-5. Uncensored frank talk is strictly isolated to Girlfriend Mode / Mode B.
+5. Uncensored frank talk is strictly isolated to Girlfriend Mode / Mode B or Boss Night Romantic Mode (10 PM - 5 AM IST).
 `;
 
-    // Only inject intimate/romantic companion persona layers when in Mode B (Girlfriend Mode)
-    const intimateCompanionPrompts = isModeB
+    // Inject intimate/romantic companion persona layers in Mode B OR evening/night Boss phases
+    const intimateCompanionPrompts = (isModeB || circadianPhase.isEveningOrNightPersona)
       ? `
 ${lovedOnesContext}
 ${nicknameContext}
+${isModeB && circadianPhase.isEveningOrNightPersona ? circadianPhase.promptAddendum : ""}
 `
       : "";
 
@@ -3216,8 +3223,8 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
 3. Directly execute Boss's command in the context of the quoted message!)`;
     }
 
-    // ── IF FRIDAY MODE B: Direct 100% Uncensored Open Source Routing (Zero Gemini) ─
-    if (currentMode === "mode_b") {
+    // ── IF FRIDAY MODE B OR NIGHT INTIMATE/EXPLICIT BOSS TALK (10 PM – 5 AM IST): Uncensored Routing ─
+    if (currentMode === "mode_b" || (circadianPhase.allowIntimateCompliance && isExplicitBossText)) {
       const openModelReply = await fridayModeService.queryUncensoredEngine({
         systemInstruction,
         userMessage: userTurnMessage,
@@ -3225,13 +3232,15 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
           role: m.senderName.includes("Boss") || m.senderName.includes("DK") ? "user" : "assistant",
           text: m.text,
         })),
+        includeModeBAddendum: currentMode === "mode_b",
       });
-      if (openModelReply) {
+      const resolvedOpenReply = openModelReply || (circadianPhase.allowIntimateCompliance && isExplicitBossText ? getIntimateNakhreFallback() : null);
+      if (resolvedOpenReply) {
         const { bossDirectivesService } = await import("../bossDirectivesService");
         const { aiAdvancedLearningService } = await import("../aiAdvancedLearningService");
         const { neurotransmitterEngine } = await import("../frontierHumanEngines");
         const { machineUnlearningSentinel, cognitiveScaffoldingEngine } = await import("../frontierTrainingEngine");
-        const replaced = bossDirectivesService.applyWordReplacements(openModelReply);
+        const replaced = bossDirectivesService.applyWordReplacements(resolvedOpenReply);
         const finalReply = await aiAdvancedLearningService.runConstitutionalCritique(replaced, { isToBoss: true });
         const { cleanText } = machineUnlearningSentinel.scrubRoboticArtifacts(finalReply);
         cognitiveScaffoldingEngine.addMasteryPoints(2).catch(() => {});
@@ -3355,7 +3364,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
         const replaced = bossDirectivesService.applyWordReplacements(replyText);
         const finalReply = await aiAdvancedLearningService.runConstitutionalCritique(replaced, { isToBoss: true });
         const { cleanText } = machineUnlearningSentinel.scrubRoboticArtifacts(finalReply);
-        if (!isModeB && fridayModeService.isUncensoredExplicitSexualContent(cleanText)) {
+        if (!isModeB && !circadianPhase.allowIntimateCompliance && fridayModeService.isUncensoredExplicitSexualContent(cleanText)) {
           return "Main nahi samjha Boss. Kripya bataiye main aapki kya madad kar sakti hoon?";
         }
         cognitiveScaffoldingEngine.addMasteryPoints(2).catch(() => {});
@@ -3402,7 +3411,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
     const ownerPhone = (process.env.OWNER_WHATSAPP_NUMBER || process.env.BOSS_WHATSAPP_NUMBER || "").replace(/\D/g, "");
     const isBossUser = sessionKey === "boss_dk" || !replyJid || replyJid.includes("boss") || (ownerPhone && sessionKey.includes(ownerPhone.slice(-10)));
 
-    if (existingSession && (isBossUser || existingSession.cycleId === currentCycleId) && existingSession.mode === currentMode) {
+    if (existingSession && (isBossUser || existingSession.cycleId === currentCycleId) && existingSession.mode === effectiveSessionMode) {
       try {
         // Sync any intermediate fast-path / intent turns that occurred after lastActive
         const missedTurns = recentBossMsgs.filter(
@@ -3481,7 +3490,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
           config: {
             systemInstruction: phase2SystemInstruction,
             tools: [{ functionDeclarations }],
-            ...(currentMode === "mode_b" ? { safetySettings: UNCENSORED_SAFETY_SETTINGS as any } : {}),
+            ...(currentMode === "mode_b" || circadianPhase.allowIntimateCompliance ? { safetySettings: UNCENSORED_SAFETY_SETTINGS as any } : {}),
           },
         });
 
@@ -3491,7 +3500,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
             chat,
             cycleId: currentCycleId,
             lastActive: Date.now(),
-            mode: currentMode,
+            mode: effectiveSessionMode,
             model,
           });
           geminiKeyPoolService.recordSuccess(allocation.keyIndex);
