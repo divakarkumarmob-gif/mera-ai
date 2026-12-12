@@ -30,6 +30,14 @@ export default defineConfig({
     cssMinify: true,
     rollupOptions: {
       external: BROKEN_NATIVE_ONLY_PACKAGES,
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-three': ['three'],
+          'vendor-motion': ['motion'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
     },
   },
 });

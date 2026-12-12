@@ -227,8 +227,9 @@ export function createMemoryRouter(): Router {
   // ── Habit & Daily Timetable Routine Graph ──────────────────────────────────
   router.get("/api/routine", async (_req, res) => {
     try {
-      const routine = await (bossRoutineService as any).getCurrentHabitGraph?.() || (bossRoutineService as any).getCurrentSlot?.() || {};
-      res.json({ ok: true, routine });
+      const slots = await bossRoutineService.getAllRoutineSlots();
+      const currentHabit = bossRoutineService.getCurrentHabit();
+      res.json({ ok: true, routine: currentHabit, slots });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
     }
@@ -236,12 +237,16 @@ export function createMemoryRouter(): Router {
 
   router.post("/api/routine/update", async (req, res) => {
     try {
-      const { day, timetable } = req.body || {};
-      if (!day || !timetable) {
-        return res.status(400).json({ ok: false, error: "day and timetable required" });
+      const { slots, slotQuery, updates } = req.body || {};
+      if (Array.isArray(slots) && slots.length > 0) {
+        const result = await bossRoutineService.setFullRoutine(slots);
+        return res.json({ ok: result.success, ...result });
       }
-      const updated = await (bossRoutineService as any).updateDayTimetable?.(day, timetable) || { success: true };
-      res.json({ ok: true, updated });
+      if (slotQuery && updates) {
+        const result = await bossRoutineService.updateRoutineSlot(String(slotQuery), updates);
+        return res.json({ ok: result.success, ...result });
+      }
+      return res.status(400).json({ ok: false, error: "Provide either slots[] or slotQuery + updates" });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
     }

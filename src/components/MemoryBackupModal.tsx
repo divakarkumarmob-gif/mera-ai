@@ -65,9 +65,10 @@ export default function MemoryBackupModal({ onClose }: MemoryBackupModalProps) {
 
     try {
       const token = getAppToken() || '';
-      const res = await fetch(`/api/memory/export/decrypted-backup?key=${encodeURIComponent(masterKey.trim())}`, {
+      const res = await fetch('/api/memory/export/decrypted-backup', {
         headers: {
           'x-app-key-token': token,
+          'x-master-app-key': masterKey.trim(),
         },
       });
 

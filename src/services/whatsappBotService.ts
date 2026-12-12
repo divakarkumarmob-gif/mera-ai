@@ -3941,8 +3941,44 @@ class WhatsAppBotService {
           return { handled: true, replyText };
         }
 
-        default:
+        default: {
+          try {
+            const { semanticIntentEngine } = await import("./semanticIntentEngine");
+            const toolRes: any = await semanticIntentEngine.executeTool(action, parameters || {}, {
+              channel: "whatsapp",
+              senderName,
+              senderId: senderPhone,
+              chatId: replyJid,
+              messageKey,
+              sendVoiceFn: async (_t, audio, key, mimetype) => {
+                if (this.sock) {
+                  await this.sock.sendMessage(replyJid, { audio, mimetype: mimetype || "audio/ogg; codecs=opus", ptt: true }, { quoted: key || messageKey });
+                }
+              },
+              sendPhotoFn: async (_t, img, caption, key) => {
+                if (this.sock) {
+                  const mediaObj = typeof img === "string" ? { url: img } : img;
+                  await this.sock.sendMessage(replyJid, { image: mediaObj, caption }, { quoted: key || messageKey });
+                }
+              },
+            });
+            if (toolRes && toolRes.status !== "unknown_tool") {
+              const replyText =
+                toolRes.bossReply ||
+                toolRes.message ||
+                toolRes.formattedCard ||
+                toolRes.summary ||
+                (toolRes.error ? `⚠️ ${toolRes.error}` : "");
+              if (replyText) {
+                await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
+                return { handled: true, replyText };
+              }
+            }
+          } catch (semanticErr: any) {
+            console.warn(`[WhatsAppBot] Semantic tool fallback failed for ${action}:`, semanticErr?.message || semanticErr);
+          }
           return { handled: false };
+        }
       }
     } catch (error: any) {
       console.error(`[WhatsAppBot] Intent execution error for ${action}:`, error);

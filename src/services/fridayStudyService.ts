@@ -615,7 +615,7 @@ export class FridayStudyService {
 
       // Try Alert Desk Group first
       try {
-        const { whatsappAlertDeskService } = await import("./whatsappAlertDeskService");
+        const { whatsappAlertDeskService } = await import("./whatsapp/whatsappAlertDeskService");
         const deskGroupJid = whatsappAlertDeskService.getDeskGroupJid();
         if (deskGroupJid) {
           await sock.sendMessage(deskGroupJid, { text: alertText });
@@ -1064,7 +1064,18 @@ CRITICAL BEHAVIORAL RULES:
       if (s.startsWith("chem")) {
         return { key: "chem", slot: FIXED_STUDY_SLOTS[12], endHour: 20, endMinute: 10, sessionName: "Chemistry Session 4", durationMinutes: 85 };
       }
-      if (s === "bio1" || (s.startsWith("bio") && currentTotalMins < 12 * 60)) {
+      if (s === "bio1") {
+        return { key: "bio1", slot: FIXED_STUDY_SLOTS[1], endHour: 6, endMinute: 0, sessionName: "Biology Session 1 (Morning)", durationMinutes: 60 };
+      }
+      if (s === "bio2") {
+        return { key: "bio2", slot: FIXED_STUDY_SLOTS[6], endHour: 16, endMinute: 39, sessionName: "Biology Session 2 (Afternoon)", durationMinutes: 89 };
+      }
+      const inMorningBioWindow = currentTotalMins >= 4 * 60 + 45 && currentTotalMins < 7 * 60;
+      const morningHasTopicOnly =
+        !!plan &&
+        plan.biologyMorning.currentTopic !== "Not set" &&
+        plan.biologyAfternoon.currentTopic === "Not set";
+      if (s.startsWith("bio") && (inMorningBioWindow || morningHasTopicOnly)) {
         return { key: "bio1", slot: FIXED_STUDY_SLOTS[1], endHour: 6, endMinute: 0, sessionName: "Biology Session 1 (Morning)", durationMinutes: 60 };
       }
       return { key: "bio2", slot: FIXED_STUDY_SLOTS[6], endHour: 16, endMinute: 39, sessionName: "Biology Session 2 (Afternoon)", durationMinutes: 89 };

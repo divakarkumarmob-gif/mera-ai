@@ -53,4 +53,27 @@ describe("Modular API Subsystem Routing", () => {
     );
     expect(routerLayers.length).toBeGreaterThanOrEqual(6);
   });
+
+  it("should expose all verified frontend-contract endpoints across routers", () => {
+    const masterRouter = createApiRouter(dummyContext);
+    const allPaths = new Set<string>();
+    const collect = (stack: any[]) => {
+      for (const layer of stack || []) {
+        if (layer.route?.path) allPaths.add(layer.route.path);
+        if (layer.handle?.stack) collect(layer.handle.stack);
+      }
+    };
+    collect(masterRouter.stack);
+
+    expect(allPaths.has("/api/config/app")).toBe(true);
+    expect(allPaths.has("/api/voice-biometrics/status")).toBe(true);
+    expect(allPaths.has("/api/voice-biometrics/enroll")).toBe(true);
+    expect(allPaths.has("/api/voice-biometrics/delete")).toBe(true);
+    expect(allPaths.has("/api/youtube/analyze")).toBe(true);
+    expect(allPaths.has("/api/youtube/ask")).toBe(true);
+    expect(allPaths.has("/api/instagram/toggle-autoreply")).toBe(true);
+    expect(allPaths.has("/api/gaming/freefire/copilot/config")).toBe(true);
+    expect(allPaths.has("/api/gaming/freefire/post-match-report")).toBe(true);
+    expect(allPaths.has("/api/code-agent/clean")).toBe(true);
+  });
 });

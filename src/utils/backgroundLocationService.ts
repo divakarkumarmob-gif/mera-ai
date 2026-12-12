@@ -271,7 +271,7 @@ class BackgroundLocationService {
    */
   private async fetchAndApplySmsRecipient(): Promise<void> {
     try {
-      const url = getApiUrl('/config/app');
+      const url = getApiUrl('/api/config/app');
       // ⭐ AbortController instead of AbortSignal.timeout() — Android WebView compatible!
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 8000);

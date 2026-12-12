@@ -9,6 +9,7 @@
     "build": "(pip install --break-system-packages --user instagrapi || pip3 install --break-system-packages --user instagrapi || pip install instagrapi || true) && npx @puppeteer/browsers install chrome@stable --path ./.cache/puppeteer && vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "postinstall": "(pip install --break-system-packages --user instagrapi || pip3 install --break-system-packages --user instagrapi || pip install instagrapi || true) && (npx @puppeteer/browsers install chrome@stable --path ./.cache/puppeteer || true)",
     "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
   },

@@ -2509,7 +2509,7 @@ This format MUST be used:
             },
           });
 
-          let response = await withTimeout(chat.sendMessage({ message: turnInput }), 12000);
+          let response = await withTimeout(chat.sendMessage({ message: turnInput }), 22000);
           let turns = 0;
           let lastToolResult: any = null;
           let allTurnToolResults: Array<{ name: string; response: Record<string, any> }> = [];
@@ -2520,17 +2520,20 @@ This format MUST be used:
             onToolProgress?.(calls.map((c) => c.name || "tool"));
             const executed = await executeParallelGeminiFunctionCalls(calls, async (call) => {
               console.log(`[TelegramBot] Boss Tool Call (${calls.length} parallel): ${call.name} with args:`, call.args);
-              return await semanticIntentEngine.executeTool(call.name, call.args, {
-                channel: "telegram",
-                senderName,
-                chatId,
-                sendVoiceFn: async (_t, audio) => {
-                  await this.sendVoice(Number(chatId), audio);
-                },
-                sendPhotoFn: async (_t, img, cap) => {
-                  await this.sendPhoto(Number(chatId), img, cap);
-                },
-              });
+              return await withTimeout(
+                semanticIntentEngine.executeTool(call.name, call.args, {
+                  channel: "telegram",
+                  senderName,
+                  chatId,
+                  sendVoiceFn: async (_t, audio) => {
+                    await this.sendVoice(Number(chatId), audio);
+                  },
+                  sendPhotoFn: async (_t, img, cap) => {
+                    await this.sendPhoto(Number(chatId), img, cap);
+                  },
+                }),
+                15000
+              );
             });
             allTurnToolResults = executed.results;
             lastToolResult = executed.results[executed.results.length - 1]?.response || null;
@@ -2539,7 +2542,7 @@ This format MUST be used:
               chat.sendMessage({
                 message: executed.parts,
               }),
-              12000
+              22000
             );
           }
 
@@ -2587,15 +2590,16 @@ This format MUST be used:
           return cleanText;
         }
       } catch (err: any) {
-        console.warn(`[TelegramBot] ${model} on Key #${allocation.keyIndex + 1} failed (${err?.message || err}), falling back to next model...`);
+        console.warn(`[TelegramBot] ${model} on Key #${allocation.keyIndex + 1} failed (${err?.message || err}), rotating key/model...`);
         const errMsg = String(err?.message || err);
         if (err?.status === 429 || errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED")) {
           geminiKeyPoolService.recordRateLimitError(allocation.keyIndex);
-          allocation = geminiKeyPoolService.getOptimalClient({ priority });
-          ai = allocation.client;
         } else {
           geminiKeyPoolService.recordGenericError(allocation.keyIndex);
         }
+        // Always rotate to another healthy key in the pool before trying the next model
+        allocation = geminiKeyPoolService.getOptimalClient({ priority });
+        ai = allocation.client;
       }
     }
 

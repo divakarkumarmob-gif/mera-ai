@@ -215,13 +215,15 @@ export function createBotRouter(context?: BotRoutesContext): Router {
     res.json({ ok: result.success, ...result });
   });
 
-  router.post("/api/instagram/toggle-auto-reply", (req, res) => {
+  const handleToggleAutoReply = (req: any, res: any) => {
     const { enabled } = req.body || {};
     if (typeof enabled === "boolean") {
       instagramBotService.setAutoReply(enabled);
     }
     res.json({ ok: true, ...instagramBotService.getStatus() });
-  });
+  };
+  router.post("/api/instagram/toggle-auto-reply", handleToggleAutoReply);
+  router.post("/api/instagram/toggle-autoreply", handleToggleAutoReply);
 
   router.post("/api/instagram/send", async (req, res) => {
     const { recipient, message } = req.body || {};

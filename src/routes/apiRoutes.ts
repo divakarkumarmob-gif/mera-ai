@@ -28,15 +28,12 @@ export function createApiRouter(context: ApiRoutesContext): Router {
   masterRouter.all("/api/health", (_req, res) => res.json({ ok: true, status: "healthy", timestamp: Date.now() }));
 
   /**
-   * GET /config/app
-   * Returns app configuration from server environment variables.
+   * GET /api/config/app
+   * Returns app configuration from server environment variables (authenticated).
    * Used by the FRIDAY APK to fetch sensitive config (like owner phone number)
    * without hardcoding anything in the APK.
-   *
-   * Security: Number is read from Render env var — never stored in repo or APK.
-   * Returns empty string if env var not set (SMS fallback simply stays disabled).
    */
-  masterRouter.get("/config/app", (_req, res) => {
+  masterRouter.get("/api/config/app", (_req, res) => {
     const smsRecipient =
       process.env.BOSS_WHATSAPP_NUMBER ||
       process.env.OWNER_WHATSAPP_NUMBER ||

@@ -64,6 +64,8 @@ const DEFAULT_ANCHOR_LESSONS: TrainingLesson[] = [
   },
 ];
 
+const COLLECTION_NAME = "friday_child_training_lessons";
+
 class FridayChildTrainingService {
   private lessons: TrainingLesson[] = [];
   private isLoaded = false;
