@@ -31,7 +31,7 @@ class TruthVerificationCheckerEngine {
   private readonly TRUTH_CHALLENGE_PATTERNS = [
     /\b(?:tum\s+(?:jhoot|jhooth|jhuth|lie|galat|fake)\s*bol\s*rahe|jhoot\s*bol\s*rahi|jhoot\s*hai|jhooth\s*hai|jhuth\s*hai)\b/i,
     /\b(?:fake\s*(?:h|hai|baat|data|msg|message|log|record|wala)?|sikha\s*fake|ye\s*fake\s*hai|bilkul\s*fake)\b/i,
-    /\b(?:kahan\s*se\s*data|kahan\s*se\s*mila|kahan\s*se\s*aaya|kahan\s*se\s*laaye|kahan\s*hai|kahan)\b/i,
+    /\b(?:kahan\s*se\s*(?:data|mila|aaya|laaye|nikala)|ye\s*kahan\s*likha)\b/i,
     /\b(?:proof\s*do|source\s*(?:kya|batao)|kaise\s*pata|kisne\s*kaha|kahan\s*likha\s*hai)\b/i,
     /\b(?:kya\s+ye\s+sach\s+hai|sach\s+hai\s+kya|pakka\s+sach\s+hai|sach\s+hai\s+na|really\s+true)\b/i,
     /\b(?:recheck\s*karo|dubara\s*(?:check|dekh|verify)\s*karo|phir\s*se\s*check\s*karo|cross\s*check)\b/i,

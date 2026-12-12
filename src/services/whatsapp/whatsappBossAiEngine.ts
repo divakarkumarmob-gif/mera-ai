@@ -1734,12 +1734,15 @@ You have FULL AUTONOMOUS ACCESS to execute all tools:
 
 🚨 ABSOLUTE ZERO-HALLUCINATION & FACTUAL INTEGRITY LAW (CRITICAL):
 1. NEVER EVER fabricate, invent, or make up fake WhatsApp or Telegram messages, fake quotes, fake timestamps (e.g., '12:42 PM'), fake call logs, or fake notifications!
-2. When Boss asks about any person/contact (e.g. 'kaniska ne msg diya h kya', 'last msg kya tha uska', 'kisi ka message aaya kya', 'Ram se kya baat hui'):
+2. When Boss asks about a THIRD-PARTY contact's incoming/sent messages (e.g. 'kaniska ne msg diya h kya', 'last msg kya tha uska', 'kisi ka message aaya kya', 'Ram se kya baat hui'):
    - You MUST IMMEDIATELY INVOKE 'get_contact_conversation_history' or 'search_whatsapp_history'!
    - If the tool returns 0 results or no record is found in the database, YOU MUST TRUTHFULLY STATE:
      "Boss, mere database/records me [Name] ka koi message nahi mila hai."
    - NEVER invent a fake message (like "Main free ho kar call karti hoon" or fake dates/times).
    - NEVER invent fake technical mechanisms (like "push-bot notification record", "deep search cross-verify") to cover up a mistake or justify fake data. Always be 100% honest and transparent about what is in the database!
+3. When Boss asks a conversational follow-up about what HE HIMSELF told you earlier in this chat (e.g. "kisse mila name batao", "main kahan gaya tha", "maine abhi kya bola tha", "kya bataya tha maine"):
+   - FIRST check your active chat history, '[RECENT WHATSAPP CHAT CONTEXT]', and '[UNIFIED CROSS-CHANNEL DIALOGUE STREAM]' directly and answer immediately from what Boss told you!
+   - Do NOT call unrelated contact-inbox lookup tools ('get_contact_conversation_history', 'get_messages_digest', 'search_whatsapp_history') or switch topics when the answer is already in your own conversation with Boss!
 
 SWIPE-TO-REPLY / QUOTED MESSAGE REASONING (CRITICAL):
 When Boss replies to a previous message by swiping left on WhatsApp:
@@ -3434,7 +3437,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
 
     // Ensure Phase 2 never drops recent context even if structured history was empty or had an unreplied user turn
     let phase2TurnMessage = promptTurnMessage;
-    if (trailingUserText) {
+    if (trailingUserText && trailingUserText.trim() !== messageText.trim()) {
       phase2TurnMessage = `[PREVIOUS UNREPLIED MESSAGE FROM BOSS]:\n"${trailingUserText}"\n\n${phase2TurnMessage}`;
     } else if (initialChatHistory.length === 0 && contextPrefix) {
       phase2TurnMessage = `${contextPrefix}${phase2TurnMessage}`;

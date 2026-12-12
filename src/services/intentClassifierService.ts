@@ -546,7 +546,7 @@ class IntentClassifierService {
       .filter((m): m is string => typeof m === "string" && m.trim().length > 0)
       .slice(-6)
       .map((m) => ({
-        isBot: /^(?:Friday|Bot|Assistant|AI|🌙 Personal chief executive)/i.test(m.trim()),
+        isBot: /^\[?(?:Friday|Bot|Assistant|AI|🌙 Personal chief executive)\b/i.test(m.trim()),
         text: m.trim(),
       }));
     const { history: builtHistory, trailingUserText } = buildGeminiChatHistory(parsedRecent, userText, 8);

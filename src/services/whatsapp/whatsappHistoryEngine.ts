@@ -154,7 +154,8 @@ export class WhatsAppHistoryEngine {
         const snap = await inboxCol().orderBy("timestamp", "desc").limit(limit).get();
         if (!snap.empty) {
           const fetched = snap.docs.map((d) => d.data() as IncomingMessage);
-          for (const msg of fetched) {
+          // Process chronologically (oldest first) and preserve original timestamps in BaileysLiveStore
+          for (const msg of [...fetched].reverse()) {
             if (!this.messageCache.some((m) => m.id === msg.id)) {
               this.messageCache.push(msg);
             }
@@ -165,7 +166,8 @@ export class WhatsAppHistoryEngine {
                 msg.text,
                 msg.senderName,
                 msg.senderPhone === "bot",
-                msg.id
+                msg.id,
+                msg.timestamp
               );
             } else {
               baileysLiveStore.recordIncoming(msg);
@@ -213,7 +215,8 @@ export class WhatsAppHistoryEngine {
         msg.text,
         msg.senderName,
         msg.senderPhone === "bot",
-        msg.id
+        msg.id,
+        msg.timestamp
       );
     } else {
       baileysLiveStore.recordIncoming(msg);
@@ -245,53 +248,88 @@ export class WhatsAppHistoryEngine {
 
   /**
    * Retrieves persistent conversation context between Boss (DK) and Friday.
-   * Checks Baileys Live Store first for zero-latency direct retrieval, then falls back to Firestore.
+   * Checks Baileys Live Store first for zero-latency direct retrieval, then merges/falls back to cache & Firestore.
    */
   public async getRecentBossContext(replyJid = "", limit = 15): Promise<IncomingMessage[]> {
-    const targetKey = replyJid || "me";
-    const liveMsgs =
-      baileysLiveStore.getLiveMessages(targetKey, limit) ||
-      (replyJid ? baileysLiveStore.getLiveMessages("me", limit) : null);
-    if (liveMsgs && liveMsgs.length >= 2) {
+    const cleanReplyJid = (replyJid || "").trim();
+    const liveMsgs = cleanReplyJid ? baileysLiveStore.getLiveMessages(cleanReplyJid, limit) : null;
+    if (liveMsgs && liveMsgs.length >= limit) {
       return liveMsgs;
     }
 
     await this.warmUpCacheFromFirestore();
 
-    const cleanJidDigits = (replyJid || "").replace(/\D/g, "");
-    const last10Target = cleanJidDigits.slice(-10);
+    const cleanJidDigits = cleanReplyJid.replace(/\D/g, "");
+    const last10Target = cleanJidDigits.length >= 10 ? cleanJidDigits.slice(-10) : "";
+    const envOwnerDigits = [
+      process.env.BOSS_WHATSAPP_PHONE,
+      process.env.WHATSAPP_OWNER_NUMBER,
+      process.env.WHATSAPP_BOSS_PHONE,
+      process.env.OWNER_WHATSAPP_NUMBER,
+      process.env.BOSS_WHATSAPP_NUMBER,
+    ]
+      .map((n) => (n || "").replace(/\D/g, "").slice(-10))
+      .filter((n) => n.length === 10);
+
+    const isReactionOrNoise = (m: IncomingMessage) =>
+      !m.text ||
+      m.text.startsWith("[Reaction:") ||
+      /^(👍|👎|❤️|🔥|👏|🙏|😂|😍|🎉|👌|💯|⚡|😎|✨|💪|🙌|🤝|💖|😊|🥺|😢|😭|🕊️|💀|🗿|👀)$/u.test(m.text.trim());
 
     const isBossMatch = (m: IncomingMessage) => {
-      if (m.isGroup) return false;
-      if (m.text.startsWith("[Reaction:") || /^(👍|👎|❤️|🔥|👏|🙏|😂|😍|🎉|👌|💯|⚡|😎|✨|💪|🙌|🤝|💖|😊|🥺|😢|😭|🕊️|💀|🗿|👀)$/u.test(m.text.trim())) return false;
+      if (m.isGroup || isReactionOrNoise(m)) return false;
       const sName = (m.senderName || "").toLowerCase();
       const sPhone = (m.senderPhone || "").toLowerCase();
       const isBossSender = sName.includes("boss") || sName.includes("dk") || sPhone === "me";
       const isBotSender = sName.includes("friday") || sPhone === "bot";
-      const isTargetJid = !!(
-        replyJid &&
-        (m.replyJid === replyJid ||
-          m.senderPhone === replyJid.split("@")[0] ||
-          (last10Target && m.senderPhone?.includes(last10Target)))
-      );
-      return isBossSender || isBotSender || isTargetJid;
+
+      if (cleanReplyJid) {
+        const mReplyJid = (m.replyJid || "").trim();
+        const mReplyDigits = mReplyJid.replace(/\D/g, "");
+        const mSenderDigits = (m.senderPhone || "").replace(/\D/g, "");
+        const isTargetThread =
+          mReplyJid === cleanReplyJid ||
+          m.senderPhone === cleanReplyJid.split("@")[0] ||
+          (last10Target.length === 10 &&
+            (mReplyDigits.endsWith(last10Target) || mSenderDigits.endsWith(last10Target)));
+        if (isTargetThread) return true;
+        // If Boss switched between @lid and @s.whatsapp.net, keep Boss's own messages (never other contacts' bot replies)
+        return last10Target.length === 0 && isBossSender;
+      }
+
+      // No specific replyJid (e.g., cross-channel unified memory): avoid pulling Friday's auto-replies to other contacts
+      if (isBotSender && envOwnerDigits.length > 0) {
+        const rDigits = (m.replyJid || "").replace(/\D/g, "").slice(-10);
+        return !rDigits || envOwnerDigits.includes(rDigits);
+      }
+      return isBossSender || isBotSender;
     };
 
-    let matched = this.messageCache.filter(isBossMatch);
+    const matchedMap = new Map<string, IncomingMessage>();
+    const addMatch = (m: IncomingMessage) => {
+      if (!m || isReactionOrNoise(m)) return;
+      const key = m.id || `${m.timestamp}_${m.text.slice(0, 40)}`;
+      if (!matchedMap.has(key)) matchedMap.set(key, m);
+    };
 
-    if (matched.length < limit) {
+    if (liveMsgs) {
+      for (const m of liveMsgs) addMatch(m);
+    }
+    for (const m of this.messageCache) {
+      if (isBossMatch(m)) addMatch(m);
+    }
+
+    if (matchedMap.size < limit) {
       try {
         const snap = await inboxCol()
           .where("isGroup", "==", false)
           .orderBy("timestamp", "desc")
-          .limit(limit * 2)
+          .limit(limit * 3)
           .get();
         if (!snap.empty) {
           const docs = snap.docs.map((d) => d.data() as IncomingMessage);
           for (const d of docs) {
-            if (isBossMatch(d) && !matched.some((m) => m.id === d.id)) {
-              matched.push(d);
-            }
+            if (isBossMatch(d)) addMatch(d);
           }
         }
       } catch (err) {
@@ -299,7 +337,7 @@ export class WhatsAppHistoryEngine {
       }
     }
 
-    return matched
+    return Array.from(matchedMap.values())
       .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
       .slice(-limit);
   }
@@ -992,9 +1030,9 @@ export class WhatsAppHistoryEngine {
     }
 
     // Backfill fetched docs into Baileys Live Store for immediate warm caching
-    for (const d of docs) {
+    for (const d of [...docs].reverse()) {
       if (d.senderPhone === "me" || d.senderPhone === "bot") {
-        baileysLiveStore.recordOutgoing(d.replyJid || "", d.text, d.senderName, d.senderPhone === "bot", d.id);
+        baileysLiveStore.recordOutgoing(d.replyJid || "", d.text, d.senderName, d.senderPhone === "bot", d.id, d.timestamp);
       } else {
         baileysLiveStore.recordIncoming(d);
       }

@@ -60,6 +60,12 @@ export class WhatsAppGroupSuperPowersEngine {
     quotedMessage?: QuotedMessageContext | null,
     isOwner = false
   ): Promise<{ handled: boolean; replyText?: string; mentions?: string[] }> {
+    // Only run group natural-language intent classification in actual WhatsApp groups.
+    // 1-on-1 DMs must flow directly to Boss AI / Tiered Contact engines without interception.
+    if (!groupJid || !groupJid.endsWith("@g.us")) {
+      return { handled: false };
+    }
+
     const recentMessages = await this.getRecentGroupMessages(groupJid, 6);
 
     const context: IntentContext = {

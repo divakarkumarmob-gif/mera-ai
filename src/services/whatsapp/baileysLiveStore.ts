@@ -110,9 +110,13 @@ export class BaileysLiveStore {
         this.chatMessages.set(key, []);
       }
       const list = this.chatMessages.get(key)!;
-      // Deduplicate by message ID
+      // Deduplicate by message ID and preserve chronological order across live + backfilled messages
       if (!list.some((m) => m.id === msg.id)) {
+        const needsSort = list.length > 0 && (msg.timestamp || 0) < (list[list.length - 1].timestamp || 0);
         list.push(msg);
+        if (needsSort) {
+          list.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+        }
         if (list.length > BaileysLiveStore.MAX_MESSAGES_PER_CHAT) {
           list.shift(); // keep sliding window of max 100 messages
         }
@@ -128,15 +132,17 @@ export class BaileysLiveStore {
     text: string,
     senderName = "Aap (DK)",
     isBotReply = false,
-    messageId?: string
+    messageId?: string,
+    timestampMs?: number
   ) {
     if (!remoteJid || !text) return;
-    const ts = Date.now();
+    const rawTs = typeof timestampMs === "number" && timestampMs > 0 ? timestampMs : Date.now();
+    const ts = rawTs > 1e11 ? rawTs : rawTs * 1000;
     const timeInfo = this.formatFriendlyIST(ts);
 
     const outgoingMsg: IncomingMessage = {
       id: messageId || `out_${ts}_${Math.random().toString(36).slice(2, 6)}`,
-      senderPhone: "me",
+      senderPhone: isBotReply ? "bot" : "me",
       senderName,
       senderDisplayName: senderName,
       replyJid: remoteJid,
@@ -164,7 +170,11 @@ export class BaileysLiveStore {
       }
       const list = this.chatMessages.get(key)!;
       if (!list.some((m) => m.id === outgoingMsg.id)) {
+        const needsSort = list.length > 0 && outgoingMsg.timestamp < (list[list.length - 1].timestamp || 0);
         list.push(outgoingMsg);
+        if (needsSort) {
+          list.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+        }
         if (list.length > BaileysLiveStore.MAX_MESSAGES_PER_CHAT) {
           list.shift();
         }
@@ -248,7 +258,7 @@ export class BaileysLiveStore {
     // Search across chats if key wasn't an exact match (e.g. searching by name or partial phone)
     if (!messages || messages.length === 0) {
       const q = (jidOrPhone || "").toLowerCase().trim();
-      if (q && q.length >= 2) {
+      if (q && q.length >= 3 && q !== "me" && q !== "boss" && q !== "bot") {
         for (const [key, list] of this.chatMessages.entries()) {
           const matched = list.some((m) => {
             const isMe = m.senderPhone === "me" || m.senderName.includes("DK") || m.senderName.includes("Boss");

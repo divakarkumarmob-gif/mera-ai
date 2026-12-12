@@ -1320,8 +1320,9 @@ class WhatsAppBotService {
             }
           }
 
-          // ── NATURAL LANGUAGE COMMAND INTENT RESOLVER & MUSIC FOLLOW-UPS ────────
-          if (this.sock) {
+          // ── NATURAL LANGUAGE COMMAND INTENT RESOLVER & MUSIC FOLLOW-UPS (GROUPS ONLY) ──
+          // 1-on-1 DMs are handled by handleOwnerWhatsAppMessage (Boss AI) or whatsappTieredRouterAgent (Contacts/Unknown).
+          if (this.sock && isGroup) {
             try {
               const naturalRes = await whatsappGroupSuperPowersEngine.detectAndResolveNaturalCommand(
                 this.sock,
@@ -2459,6 +2460,33 @@ class WhatsAppBotService {
       // Send text if user asked for transcript, if not a voice input, or as fallback if voice sending failed
       if (wantsTranscript || !voiceSent) {
         await this.sendHumanLikeMessage(replyJid, reply, rawText, messageKey);
+      } else if (voiceSent) {
+        // Voice-only reply was sent without sendHumanLikeMessage; still record Friday's reply so chat history stays continuous
+        const ts = Date.now();
+        const voiceReplyMsg: IncomingMessage = {
+          id: `voice_bot_${ts}_${Math.random().toString(36).slice(2, 7)}`,
+          senderPhone: "bot",
+          senderName: "Friday",
+          senderDisplayName: "Friday",
+          replyJid,
+          groupId: replyJid.endsWith("@g.us") ? replyJid : null,
+          groupName: null,
+          isGroup: replyJid.endsWith("@g.us"),
+          isUnknownContact: false,
+          text: reply.trim(),
+          timestamp: ts,
+          dateStr: new Date(ts).toLocaleString("en-IN", {
+            timeZone: "Asia/Kolkata",
+            day: "numeric",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          isRead: true,
+        };
+        baileysLiveStore.recordOutgoing(replyJid, reply.trim(), "Friday", true, voiceReplyMsg.id, ts);
+        whatsappHistoryEngine.unshiftMessage(voiceReplyMsg);
+        whatsappHistoryEngine.saveToFirestore(voiceReplyMsg).catch(() => {});
       }
     } catch (aiErr: any) {
       console.error("[WhatsAppBot] Error in executeBossChatAI:", aiErr);
