@@ -17,6 +17,7 @@ import { accurateTimeService } from "./accurateTimeService";
 import { IST_OFFSET_MS } from "./crossChannelNotifyService";
 import { whatsappBotService } from "./whatsappBotService";
 import { ALLEN_NEET_TESTS_CATALOG } from "./allenNeetTestsCatalog";
+import { neetLiveTestService } from "./neetLiveTestService";
 
 export interface NeetTestCatalogItem {
   id: string;
@@ -57,6 +58,8 @@ export interface NeetSchedulerDeps {
     fileName: string,
     caption: string
   ) => Promise<{ success: boolean; message: string }>;
+  createLiveTestSession: (testId: string) => Promise<{ url: string }>;
+  processDueLiveResults: (nowMs: number) => Promise<number>;
 }
 
 const POLL_INTERVAL_MS = 60 * 1000;
@@ -155,8 +158,7 @@ export class NeetTestPrepScheduler {
     this.deps = {
       catalog: ALLEN_NEET_TESTS_CATALOG,
       now: () => accurateTimeService.now().getTime(),
-      getToken: () =>
-        (process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_SECURITY_BOT_TOKEN || "").trim(),
+      getToken: () => (process.env.TG_BOT_FILES_TOKEN || "").trim(),
       getOwnerPhone: () =>
         (
           process.env.OWNER_WHATSAPP_NUMBER ||
@@ -177,6 +179,8 @@ export class NeetTestPrepScheduler {
       fetchTelegramFile: downloadPdfFromTelegram,
       sendWhatsAppPdf: (phone, buffer, fileName, caption) =>
         whatsappBotService.sendDocumentMessage(phone, buffer, fileName, caption, "application/pdf"),
+      createLiveTestSession: (testId) => neetLiveTestService.createTestSession(testId),
+      processDueLiveResults: (nowMs) => neetLiveTestService.processDueResults(nowMs),
       ...customDeps,
     };
   }
@@ -227,12 +231,21 @@ export class NeetTestPrepScheduler {
   public async tick(): Promise<{ action: string; testId?: string }> {
     if (this.isChecking) return { action: "busy" };
     const nowMs = this.deps.now();
+
+    const ownerPhone = this.deps.getOwnerPhone();
+    if (ownerPhone && this.deps.isWhatsAppConnected()) {
+      try {
+        await this.deps.processDueLiveResults(nowMs);
+      } catch (err) {
+        console.warn("[NeetTestPrepScheduler] Live test result check warning:", sanitizeLogError(err));
+      }
+    }
+
     if (this.lastFailureAt > 0 && nowMs - this.lastFailureAt < FAILURE_BACKOFF_MS) {
       return { action: "backoff" };
     }
 
     const token = this.deps.getToken();
-    const ownerPhone = this.deps.getOwnerPhone();
     if (!token || !ownerPhone || !this.deps.isWhatsAppConnected()) {
       return { action: "not_ready" };
     }
@@ -272,11 +285,21 @@ export class NeetTestPrepScheduler {
         }
 
         const pdfBuffer = await this.deps.fetchTelegramFile(token, activeTest.solutionFileId);
+        let liveLinkLine = "";
+        try {
+          const liveSession = await this.deps.createLiveTestSession(activeTest.id);
+          liveLinkLine =
+            `\n\n🔗 *Live Test Link (NEET OMR):*\n${liveSession.url}\n` +
+            `_(Is link par jaakar test dein — submit karne ke 30 min baad NEET scorecard WhatsApp par mil jayega!)_`;
+        } catch (err) {
+          console.warn("[NeetTestPrepScheduler] Failed to create live test session:", sanitizeLogError(err));
+        }
         const caption =
           `📝 *NEET Prep — Test Day!* 🎯\n\n` +
           `*${activeTest.title}* _(${activeTest.date} | ${activeTest.mode})_\n` +
-          `3 din ki taiyari complete! Ab yeh Question Paper & Solution PDF solve karein.\n\n` +
-          `Agla test syllabus kal subah 09:00 AM IST par aayega. All the best Boss! 💪`;
+          `3 din ki taiyari complete! Ab yeh Question Paper & Solution PDF solve karein.` +
+          liveLinkLine +
+          `\n\nAgla test syllabus kal subah 09:00 AM IST par aayega. All the best Boss! 💪`;
 
         const sendRes = await this.deps.sendWhatsAppPdf(
           ownerPhone,

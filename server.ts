@@ -36,6 +36,7 @@ import { serverFirewallService } from "./src/services/serverFirewallService";
 import { scheduledAutomationService } from "./src/services/scheduledAutomationService";
 import { fridayStudyService } from "./src/services/fridayStudyService";
 import { neetTestPrepScheduler } from "./src/services/neetTestPrepScheduler";
+import { neetLiveTestService } from "./src/services/neetLiveTestService";
 import { buildGeminiChatHistory } from "./src/utils/geminiHistoryHelper";
 import { freeFireGamingService } from "./src/services/freeFireGamingService";
 import { telegramMemoryBotService } from "./src/services/telegramMemoryBotService";
@@ -132,6 +133,7 @@ async function startServer() {
       reqPath.startsWith("/api/vobiz/call-status") ||
       reqPath.startsWith("/api/vobiz/audio/") ||
       reqPath.startsWith("/api/location/") ||
+      reqPath.startsWith("/api/neet-test/") ||
       reqPath === "/health" ||
       reqPath === "/api/health" ||
       !reqPath.startsWith("/api/")
@@ -164,6 +166,36 @@ async function startServer() {
     }
 
     next();
+  });
+
+  // ── Live NEET OMR Web Test Routes (Public via unguessable sessionId) ────
+  app.get("/neet-test/:sessionId", async (req, res) => {
+    try {
+      const view = await neetLiveTestService.getPublicSessionView(req.params.sessionId);
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.status(view ? 200 : 404).send(neetLiveTestService.renderTestPageHtml(view));
+    } catch {
+      res.status(500).send("Failed to load NEET test session.");
+    }
+  });
+
+  app.get("/api/neet-test/:sessionId", async (req, res) => {
+    try {
+      const view = await neetLiveTestService.getPublicSessionView(req.params.sessionId);
+      if (!view) return res.status(404).json({ ok: false, error: "Session not found" });
+      return res.json({ ok: true, session: view });
+    } catch {
+      return res.status(500).json({ ok: false, error: "Failed to load session" });
+    }
+  });
+
+  app.post("/api/neet-test/:sessionId/submit", async (req, res) => {
+    try {
+      const result = await neetLiveTestService.submitTestSession(req.params.sessionId, req.body?.answers);
+      return res.status(result.status).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Failed to submit test" });
+    }
   });
 
   // ── Register Modularized REST API Router ──────────────────────────────────

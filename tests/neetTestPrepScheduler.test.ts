@@ -60,6 +60,10 @@ describe("NeetTestPrepScheduler", () => {
       Buffer.from(`%PDF-1.4 mock-${fileId}`)
     );
     const sendWhatsAppPdf = vi.fn(async () => ({ success: true, message: "sent" }));
+    const createLiveTestSession = vi.fn(async (testId: string) => ({
+      url: `https://example.onrender.com/neet-test/sess_${testId}`,
+    }));
+    const processDueLiveResults = vi.fn(async () => 0);
 
     const scheduler = new NeetTestPrepScheduler({
       catalog: SAMPLE_CATALOG,
@@ -73,6 +77,8 @@ describe("NeetTestPrepScheduler", () => {
       },
       fetchTelegramFile,
       sendWhatsAppPdf,
+      createLiveTestSession,
+      processDueLiveResults,
     });
 
     // Day 0: Sends Test 1 Syllabus immediately
@@ -100,6 +106,7 @@ describe("NeetTestPrepScheduler", () => {
     expect(r4).toEqual({ action: "sent_test_paper", testId: "test_1" });
     expect(sendWhatsAppPdf).toHaveBeenCalledTimes(2);
     expect(sendWhatsAppPdf.mock.calls[1][2]).toBe(SAMPLE_CATALOG[0].solutionFileName);
+    expect(sendWhatsAppPdf.mock.calls[1][3]).toContain("https://example.onrender.com/neet-test/sess_test_1");
     expect(persisted!.completedTestIds).toEqual(["test_1"]);
     expect(persisted!.nextSyllabusDueDateIst).toBe("2026-12-17");
 
@@ -120,6 +127,8 @@ describe("NeetTestPrepScheduler", () => {
       },
       fetchTelegramFile,
       sendWhatsAppPdf,
+      createLiveTestSession,
+      processDueLiveResults,
     });
 
     // Day +4 at 09:00 AM IST: Sends Test 2 Syllabus (never repeats test_1)
@@ -162,6 +171,8 @@ describe("NeetTestPrepScheduler", () => {
         shouldFail
           ? { success: false, message: "socket closed" }
           : { success: true, message: "ok" },
+      createLiveTestSession: async (testId) => ({ url: `https://example.onrender.com/neet-test/${testId}` }),
+      processDueLiveResults: async () => 0,
     });
 
     const failRes = await scheduler.tick();

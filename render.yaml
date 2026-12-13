@@ -18,7 +18,7 @@ services:
         sync: false
       - key: OWNER_WHATSAPP_NUMBER
         sync: false
-      - key: TELEGRAM_BOT_TOKEN
+      - key: TG_BOT_FILES_TOKEN
         sync: false
       - key: NODE_ENV
         value: production
