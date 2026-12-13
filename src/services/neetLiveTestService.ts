@@ -1,10 +1,14 @@
 /**
- * NEET Live OMR Test Service & 30-Minute Result Dispatcher
+ * NEET Live OMR Test Service, 30-Minute Result Dispatcher, Mistake Vault & Stats Dashboard
  *
- * Generates a unique unguessable live test link for each NEET test sent to Boss,
- * renders a mobile-friendly 180-question NEET OMR web UI (works in BACKEND_ONLY mode),
- * scores submissions strictly server-side using official NEET UG marking (+4 / -1 / 0),
- * and delivers the detailed scorecard to Boss on WhatsApp 30 minutes after submission.
+ * Features:
+ *  - Generates an unguessable live OMR test link for each NEET test sent to Boss.
+ *  - Mobile-friendly 180-question NEET OMR UI with strict persistent 180-min timer,
+ *    auto-submit at 00:00:00, and per-subject time-spent tracking.
+ *  - Server-side official NEET UG marking (+4 / -1 / 0, max 720).
+ *  - Delivers WhatsApp Scorecard 30 mins after submission with trend vs previous test.
+ *  - Persists wrong questions in a Mistake Vault and sends a 7-day revision drill.
+ *  - Renders `/neet-stats` interactive SVG trend dashboard.
  */
 
 import crypto from "node:crypto";
@@ -17,8 +21,11 @@ import { ALLEN_NEET_ANSWER_KEYS } from "./allenNeetAnswerKeys";
 import type { NeetTestCatalogItem } from "./neetTestPrepScheduler";
 
 export const RESULT_DELAY_MS = 30 * 60 * 1000;
+export const MISTAKE_DRILL_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSIONS_COLLECTION = "neet_test_sessions";
+const MISTAKE_VAULT_COLLECTION = "neet_mistake_vault";
 const TOTAL_QUESTIONS = 180;
+const EXAM_DURATION_SECONDS = 180 * 60;
 
 export interface SubjectScoreBreakdown {
   subject: "Physics" | "Chemistry" | "Biology";
@@ -35,6 +42,12 @@ export interface WrongQuestionDetail {
   q: number;
   marked: number;
   correct: number;
+}
+
+export interface SubjectTimeSpent {
+  Physics: number;
+  Chemistry: number;
+  Biology: number;
 }
 
 export interface NeetScoreReport {
@@ -61,8 +74,43 @@ export interface NeetLiveTestSession {
   resultDueAt: number | null;
   resultSent: boolean;
   resultSentAt: number | null;
+  autoSubmitted?: boolean;
+  timeSpentSeconds?: SubjectTimeSpent;
   answers: Record<string, number>;
   scoreReport: NeetScoreReport | null;
+}
+
+export interface NeetMistakeVaultEntry {
+  sessionId: string;
+  testId: string;
+  title: string;
+  date: string;
+  wrongQuestions: WrongQuestionDetail[];
+  unattemptedCount: number;
+  createdAt: number;
+  dueAt: number;
+  sent: boolean;
+  sentAt: number | null;
+}
+
+export interface NeetStatsSnapshot {
+  testsTaken: number;
+  averageMarks: number;
+  bestMarks: number;
+  averageAccuracy: number;
+  subjectAverages: Array<{ subject: "Physics" | "Chemistry" | "Biology"; avgMarks: number; maxMarks: number }>;
+  history: Array<{
+    sessionId: string;
+    testId: string;
+    title: string;
+    date: string;
+    totalMarks: number;
+    maxMarks: number;
+    accuracyPercent: number;
+    submittedAt: number;
+    timeSpentSeconds?: SubjectTimeSpent;
+  }>;
+  pendingMistakeVaultCount: number;
 }
 
 export interface NeetLiveTestDeps {
@@ -74,6 +122,9 @@ export interface NeetLiveTestDeps {
   saveSession: (session: NeetLiveTestSession) => Promise<void>;
   loadSession: (sessionId: string) => Promise<NeetLiveTestSession | null>;
   loadPendingResultSessions: () => Promise<NeetLiveTestSession[]>;
+  loadSubmittedSessions: () => Promise<NeetLiveTestSession[]>;
+  saveMistakeVaultEntry: (entry: NeetMistakeVaultEntry) => Promise<void>;
+  loadPendingMistakeVault: () => Promise<NeetMistakeVaultEntry[]>;
   sendWhatsAppText: (phone: string, text: string) => Promise<{ success: boolean; message: string }>;
 }
 
@@ -101,6 +152,11 @@ function getSubjectForQuestion(q: number): "Physics" | "Chemistry" | "Biology" {
   return "Biology";
 }
 
+function formatDurationMinutes(sec: number): string {
+  const mins = Math.round(Math.max(0, sec) / 60);
+  return `${mins}m`;
+}
+
 export function sanitizeSubmittedAnswers(raw: unknown): Record<string, number> {
   const clean: Record<string, number> = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return clean;
@@ -120,6 +176,21 @@ export function sanitizeSubmittedAnswers(raw: unknown): Record<string, number> {
     }
   }
   return clean;
+}
+
+export function sanitizeTimeSpent(raw: unknown): SubjectTimeSpent | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const clamp = (val: unknown) => {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(EXAM_DURATION_SECONDS, Math.round(n));
+  };
+  return {
+    Physics: clamp(r.Physics),
+    Chemistry: clamp(r.Chemistry),
+    Biology: clamp(r.Biology),
+  };
 }
 
 export function scoreNeetAnswers(
@@ -205,7 +276,10 @@ export function scoreNeetAnswers(
   };
 }
 
-export function formatNeetWhatsAppScorecard(session: NeetLiveTestSession): string {
+export function formatNeetWhatsAppScorecard(
+  session: NeetLiveTestSession,
+  previousReport?: { prevMarks?: number; averageMarks?: number; statsUrl?: string }
+): string {
   const report = session.scoreReport;
   if (!report) return "";
 
@@ -223,24 +297,76 @@ export function formatNeetWhatsAppScorecard(session: NeetLiveTestSession): strin
   const extraWrong =
     report.wrongQuestions.length > 20 ? ` +${report.wrongQuestions.length - 20} more` : "";
 
+  let trendLine = "";
+  if (typeof previousReport?.prevMarks === "number") {
+    const delta = report.totalMarks - previousReport.prevMarks;
+    const deltaStr = delta >= 0 ? `+${delta}` : `${delta}`;
+    const emoji = delta > 0 ? "📈" : delta < 0 ? "📉" : "➡️";
+    trendLine = `\n${emoji} *Trend vs Last Test:* *${deltaStr} marks* (Avg: ${previousReport.averageMarks ?? report.totalMarks}/720)`;
+  }
+
+  const timeLine = session.timeSpentSeconds
+    ? `\n⏱️ *Time Split:* Phy ${formatDurationMinutes(session.timeSpentSeconds.Physics)} | Chem ${formatDurationMinutes(session.timeSpentSeconds.Chemistry)} | Bio ${formatDurationMinutes(session.timeSpentSeconds.Biology)}`
+    : "";
+
+  const statsFooter = previousReport?.statsUrl
+    ? `\n📊 *Full Score Graph:* ${previousReport.statsUrl}`
+    : "";
+
   return (
     `📊 *NEET TEST RESULT SCORECARD* 🎯\n` +
     `━━━━━━━━━━━━━━━━━━━━━━\n` +
     `📝 *Test:* ${session.title} _(${session.date} | ${session.mode})_\n` +
-    `🏆 *Total Score:* *${report.totalMarks} / ${report.maxMarks}*\n` +
+    `🏆 *Total Score:* *${report.totalMarks} / ${report.maxMarks}*${session.autoSubmitted ? " _(Auto-Submitted at 3h)_" : ""}\n` +
     `🎯 *Accuracy:* *${report.accuracyPercent}%* _(Attempted: ${report.correct + report.wrong}/${report.totalQuestions})_\n` +
-    `✅ Correct: *${report.correct}* (+${report.correct * 4})  |  ❌ Wrong: *${report.wrong}* (-${report.wrong})  |  ⚪ Left: *${report.unattempted}*\n\n` +
-    `📚 *Subject-wise Breakdown:*\n${subjectLines}\n` +
+    `✅ Correct: *${report.correct}* (+${report.correct * 4})  |  ❌ Wrong: *${report.wrong}* (-${report.wrong})  |  ⚪ Left: *${report.unattempted}*` +
+    trendLine +
+    timeLine +
+    `\n\n📚 *Subject-wise Breakdown:*\n${subjectLines}\n` +
     (report.wrongQuestions.length > 0
-      ? `\n🔍 *Mistakes Review (Marked→Correct):*\n${wrongPreview}${extraWrong}\n`
+      ? `\n🔍 *Mistakes Review (Marked→Correct):*\n${wrongPreview}${extraWrong}\n_(Saved to Mistake Vault — 7 din baad revision drill aayega!)_\n`
       : `\n🌟 *Zero Mistakes! Perfect Accuracy!* 🔥\n`) +
+    statsFooter +
     `\n💡 _Marking Scheme: +4 Correct | -1 Wrong | 0 Unattempted_`
+  );
+}
+
+export function formatMistakeDrillMessage(entry: NeetMistakeVaultEntry): string {
+  const bySubject = {
+    Physics: [] as WrongQuestionDetail[],
+    Chemistry: [] as WrongQuestionDetail[],
+    Biology: [] as WrongQuestionDetail[],
+  };
+  for (const w of entry.wrongQuestions) {
+    bySubject[getSubjectForQuestion(w.q)].push(w);
+  }
+
+  const lines: string[] = [];
+  for (const subj of ["Physics", "Chemistry", "Biology"] as const) {
+    const items = bySubject[subj];
+    if (items.length === 0) continue;
+    const preview = items
+      .slice(0, 15)
+      .map((w) => `Q${w.q}(${w.marked}→${w.correct})`)
+      .join(", ");
+    const more = items.length > 15 ? ` +${items.length - 15} more` : "";
+    lines.push(`• *${subj} (${items.length}):* ${preview}${more}`);
+  }
+
+  return (
+    `🔁 *NEET 7-DAY MISTAKE VAULT REVISION DRILL* 🧠\n` +
+    `━━━━━━━━━━━━━━━━━━━━━━\n` +
+    `📝 *Test:* ${entry.title} _(${entry.date})_\n` +
+    `Total Weak Questions: *${entry.wrongQuestions.length}* (Left: ${entry.unattemptedCount})\n\n` +
+    `${lines.join("\n")}\n\n` +
+    `📌 *Task:* Telegram group ya WhatsApp PDF khol kar aaj in ${entry.wrongQuestions.length} wrong questions ko bina solution dekhe dubara solve karein! 💪`
   );
 }
 
 export class NeetLiveTestService {
   private readonly sessionCache = new Map<string, NeetLiveTestSession>();
-  private hasLoadedPendingFromDb = false;
+  private readonly mistakeVaultCache = new Map<string, NeetMistakeVaultEntry>();
+  private hasLoadedFromDb = false;
   private isProcessingResults = false;
   private readonly deps: NeetLiveTestDeps;
 
@@ -274,9 +400,48 @@ export class NeetLiveTestService {
         if (snap.empty) return [];
         return snap.docs.map((d) => d.data() as NeetLiveTestSession);
       },
+      loadSubmittedSessions: async () => {
+        const snap = await db
+          .collection(SESSIONS_COLLECTION)
+          .where("status", "==", "submitted")
+          .get();
+        if (snap.empty) return [];
+        return snap.docs.map((d) => d.data() as NeetLiveTestSession);
+      },
+      saveMistakeVaultEntry: async (entry) => {
+        await db.collection(MISTAKE_VAULT_COLLECTION).doc(entry.sessionId).set(entry, { merge: false });
+      },
+      loadPendingMistakeVault: async () => {
+        const snap = await db
+          .collection(MISTAKE_VAULT_COLLECTION)
+          .where("sent", "==", false)
+          .get();
+        if (snap.empty) return [];
+        return snap.docs.map((d) => d.data() as NeetMistakeVaultEntry);
+      },
       sendWhatsAppText: (phone, text) => whatsappBotService.sendMessage(phone, text),
       ...customDeps,
     };
+  }
+
+  private async ensureDbLoaded(): Promise<void> {
+    if (this.hasLoadedFromDb) return;
+    try {
+      const [pending, submitted, mistakes] = await Promise.all([
+        this.deps.loadPendingResultSessions(),
+        this.deps.loadSubmittedSessions(),
+        this.deps.loadPendingMistakeVault(),
+      ]);
+      for (const s of [...submitted, ...pending]) {
+        if (s?.sessionId) this.sessionCache.set(s.sessionId, s);
+      }
+      for (const m of mistakes) {
+        if (m?.sessionId) this.mistakeVaultCache.set(m.sessionId, m);
+      }
+      this.hasLoadedFromDb = true;
+    } catch (err) {
+      console.warn("[NeetLiveTest] Failed to preload DB state:", err);
+    }
   }
 
   public async createTestSession(testId: string): Promise<{ session: NeetLiveTestSession; url: string }> {
@@ -350,13 +515,16 @@ export class NeetLiveTestService {
       resultDueAt: session.resultDueAt,
       resultDueIst: session.resultDueAt ? formatIstTime(session.resultDueAt) : null,
       resultSent: session.resultSent,
+      autoSubmitted: Boolean(session.autoSubmitted),
+      timeSpentSeconds: session.timeSpentSeconds || null,
       scoreReport: canRevealScore ? session.scoreReport : null,
     };
   }
 
   public async submitTestSession(
     sessionId: string,
-    rawAnswers: unknown
+    rawAnswers: unknown,
+    options?: { timeSpentSeconds?: unknown; autoSubmitted?: unknown }
   ): Promise<{ ok: boolean; status: number; error?: string; resultDueAt?: number; resultDueIst?: string }> {
     const session = await this.getSession(sessionId);
     if (!session) {
@@ -372,6 +540,7 @@ export class NeetLiveTestService {
     }
 
     const cleanAnswers = sanitizeSubmittedAnswers(rawAnswers);
+    const cleanTimeSpent = sanitizeTimeSpent(options?.timeSpentSeconds);
     const scoreReport = scoreNeetAnswers(answerKey, cleanAnswers);
     const nowMs = this.deps.now();
     const resultDueAt = nowMs + RESULT_DELAY_MS;
@@ -382,6 +551,8 @@ export class NeetLiveTestService {
       submittedAt: nowMs,
       resultDueAt,
       resultSent: false,
+      autoSubmitted: Boolean(options?.autoSubmitted),
+      ...(cleanTimeSpent ? { timeSpentSeconds: cleanTimeSpent } : {}),
       answers: cleanAnswers,
       scoreReport,
     };
@@ -389,11 +560,85 @@ export class NeetLiveTestService {
     this.sessionCache.set(sessionId, updated);
     await this.deps.saveSession(updated);
 
+    if (scoreReport.wrongQuestions.length > 0) {
+      const vaultEntry: NeetMistakeVaultEntry = {
+        sessionId: updated.sessionId,
+        testId: updated.testId,
+        title: updated.title,
+        date: updated.date,
+        wrongQuestions: scoreReport.wrongQuestions,
+        unattemptedCount: scoreReport.unattempted,
+        createdAt: nowMs,
+        dueAt: nowMs + MISTAKE_DRILL_DELAY_MS,
+        sent: false,
+        sentAt: null,
+      };
+      this.mistakeVaultCache.set(vaultEntry.sessionId, vaultEntry);
+      try {
+        await this.deps.saveMistakeVaultEntry(vaultEntry);
+      } catch (err) {
+        console.warn("[NeetLiveTest] Failed to save mistake vault entry:", err);
+      }
+    }
+
     return {
       ok: true,
       status: 200,
       resultDueAt,
       resultDueIst: formatIstTime(resultDueAt),
+    };
+  }
+
+  public async getStatsSnapshot(): Promise<NeetStatsSnapshot> {
+    await this.ensureDbLoaded();
+    const submitted = Array.from(this.sessionCache.values())
+      .filter((s) => s.status === "submitted" && s.scoreReport)
+      .sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
+
+    const history = submitted.map((s) => ({
+      sessionId: s.sessionId,
+      testId: s.testId,
+      title: s.title,
+      date: s.date,
+      totalMarks: s.scoreReport!.totalMarks,
+      maxMarks: s.scoreReport!.maxMarks,
+      accuracyPercent: s.scoreReport!.accuracyPercent,
+      submittedAt: s.submittedAt || s.createdAt,
+      timeSpentSeconds: s.timeSpentSeconds,
+    }));
+
+    const testsTaken = history.length;
+    const averageMarks =
+      testsTaken > 0 ? Math.round(history.reduce((sum, h) => sum + h.totalMarks, 0) / testsTaken) : 0;
+    const bestMarks = testsTaken > 0 ? Math.max(...history.map((h) => h.totalMarks)) : 0;
+    const averageAccuracy =
+      testsTaken > 0
+        ? Math.round((history.reduce((sum, h) => sum + h.accuracyPercent, 0) / testsTaken) * 10) / 10
+        : 0;
+
+    const subjectAverages = (["Physics", "Chemistry", "Biology"] as const).map((subj, idx) => {
+      const maxMarks = subj === "Biology" ? 360 : 180;
+      const avgMarks =
+        testsTaken > 0
+          ? Math.round(
+              submitted.reduce((sum, s) => sum + (s.scoreReport!.subjects[idx]?.marks || 0), 0) / testsTaken
+            )
+          : 0;
+      return { subject: subj, avgMarks, maxMarks };
+    });
+
+    const pendingMistakeVaultCount = Array.from(this.mistakeVaultCache.values()).filter(
+      (m) => !m.sent
+    ).length;
+
+    return {
+      testsTaken,
+      averageMarks,
+      bestMarks,
+      averageAccuracy,
+      subjectAverages,
+      history,
+      pendingMistakeVaultCount,
     };
   }
 
@@ -405,17 +650,12 @@ export class NeetLiveTestService {
     this.isProcessingResults = true;
     let sentCount = 0;
     try {
-      if (!this.hasLoadedPendingFromDb) {
-        try {
-          const pending = await this.deps.loadPendingResultSessions();
-          for (const s of pending) {
-            if (s?.sessionId) this.sessionCache.set(s.sessionId, s);
-          }
-          this.hasLoadedPendingFromDb = true;
-        } catch (err) {
-          console.warn("[NeetLiveTest] Failed to preload pending results:", err);
-        }
-      }
+      await this.ensureDbLoaded();
+
+      // Prior submitted & already-sent sessions for score-trend calculation
+      const priorSent = Array.from(this.sessionCache.values())
+        .filter((s) => s.status === "submitted" && s.resultSent && s.scoreReport)
+        .sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
 
       for (const session of this.sessionCache.values()) {
         if (
@@ -425,7 +665,18 @@ export class NeetLiveTestService {
           nowMs >= session.resultDueAt &&
           session.scoreReport
         ) {
-          const message = formatNeetWhatsAppScorecard(session);
+          const prevSession = priorSent.length > 0 ? priorSent[priorSent.length - 1] : undefined;
+          const allSoFar = [...priorSent, session];
+          const avgMarks = Math.round(
+            allSoFar.reduce((sum, s) => sum + (s.scoreReport?.totalMarks || 0), 0) / allSoFar.length
+          );
+          const statsUrl = `${getPublicBackendBaseUrl()}/neet-stats`;
+
+          const message = formatNeetWhatsAppScorecard(session, {
+            prevMarks: prevSession?.scoreReport?.totalMarks,
+            averageMarks: avgMarks,
+            statsUrl,
+          });
           const res = await this.deps.sendWhatsAppText(ownerPhone, message);
           if (res.success) {
             const finalized: NeetLiveTestSession = {
@@ -435,6 +686,7 @@ export class NeetLiveTestService {
             };
             this.sessionCache.set(session.sessionId, finalized);
             await this.deps.saveSession(finalized);
+            priorSent.push(finalized);
             sentCount++;
             console.log(`[NeetLiveTest] Delivered 30-min WhatsApp scorecard for ${session.title}`);
           } else {
@@ -442,10 +694,134 @@ export class NeetLiveTestService {
           }
         }
       }
+
+      // Process 7-day Mistake Vault Revision Drills
+      for (const entry of this.mistakeVaultCache.values()) {
+        if (!entry.sent && nowMs >= entry.dueAt && entry.wrongQuestions.length > 0) {
+          const drillMsg = formatMistakeDrillMessage(entry);
+          const res = await this.deps.sendWhatsAppText(ownerPhone, drillMsg);
+          if (res.success) {
+            const updatedEntry: NeetMistakeVaultEntry = {
+              ...entry,
+              sent: true,
+              sentAt: nowMs,
+            };
+            this.mistakeVaultCache.set(entry.sessionId, updatedEntry);
+            await this.deps.saveMistakeVaultEntry(updatedEntry);
+            sentCount++;
+            console.log(`[NeetLiveTest] Delivered 7-day mistake drill for ${entry.title}`);
+          }
+        }
+      }
+
       return sentCount;
     } finally {
       this.isProcessingResults = false;
     }
+  }
+
+  public renderStatsDashboardHtml(stats: NeetStatsSnapshot): string {
+    const safeJson = JSON.stringify(stats).replace(/</g, "\\u003c");
+    const rowsHtml =
+      stats.history.length === 0
+        ? `<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:24px">Abhi tak koi live test submit nahi hua hai.</td></tr>`
+        : stats.history
+            .slice()
+            .reverse()
+            .map(
+              (h) =>
+                `<tr><td><strong>${escapeHtml(h.title)}</strong><div style="font-size:12px;color:#94a3b8">${escapeHtml(h.date)}</div></td><td><strong>${h.totalMarks}/${h.maxMarks}</strong></td><td>${h.accuracyPercent}%</td><td>${
+                  h.timeSpentSeconds
+                    ? `${formatDurationMinutes(h.timeSpentSeconds.Physics)} / ${formatDurationMinutes(h.timeSpentSeconds.Chemistry)} / ${formatDurationMinutes(h.timeSpentSeconds.Biology)}`
+                    : "—"
+                }</td></tr>`
+            )
+            .join("");
+
+    return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>NEET Prep Progress & Score Trend</title>
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b1120;color:#f1f5f9;padding:20px 14px}
+    .wrap{max-width:920px;margin:0 auto}
+    h1{margin:0 0 6px;font-size:22px}
+    .sub{color:#94a3b8;font-size:13px;margin-bottom:18px}
+    .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:18px}
+    .card{background:#111a2e;border:1px solid #1e293b;border-radius:14px;padding:14px}
+    .k-label{font-size:12px;color:#94a3b8}
+    .k-val{font-size:26px;font-weight:800;color:#38bdf8;margin-top:4px}
+    .subj-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:18px}
+    .bar-bg{height:8px;background:#1e293b;border-radius:999px;overflow:hidden;margin-top:8px}
+    .bar-fill{height:100%;background:#22c55e}
+    table{width:100%;border-collapse:collapse;font-size:14px}
+    th,td{text-align:left;padding:10px 8px;border-bottom:1px solid #1e293b}
+    th{color:#94a3b8;font-size:12px;text-transform:uppercase}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>📊 NEET Prep Analytics & Score Trend</h1>
+    <div class="sub">Live score history, subject-wise averages, and active mistake vault tracker</div>
+
+    <div class="kpis">
+      <div class="card"><div class="k-label">Tests Completed</div><div class="k-val">${stats.testsTaken}</div></div>
+      <div class="card"><div class="k-label">Average Score</div><div class="k-val">${stats.averageMarks}<span style="font-size:14px;color:#94a3b8">/720</span></div></div>
+      <div class="card"><div class="k-label">Best Score</div><div class="k-val" style="color:#22c55e">${stats.bestMarks}<span style="font-size:14px;color:#94a3b8">/720</span></div></div>
+      <div class="card"><div class="k-label">Avg Accuracy</div><div class="k-val">${stats.averageAccuracy}%</div></div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="k-label" style="margin-bottom:8px">Score Progression (/720)</div>
+      <svg id="chart" viewBox="0 0 700 180" style="width:100%;height:180px;display:block"></svg>
+    </div>
+
+    <div class="subj-grid">
+      ${stats.subjectAverages
+        .map((s) => {
+          const pct = s.maxMarks > 0 ? Math.max(0, Math.min(100, Math.round((s.avgMarks / s.maxMarks) * 100))) : 0;
+          return `<div class="card"><div class="k-label">${s.subject} Avg</div><div style="font-size:20px;font-weight:700;margin-top:4px">${s.avgMarks} / ${s.maxMarks}</div><div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div></div>`;
+        })
+        .join("")}
+    </div>
+
+    <div class="card">
+      <div class="k-label" style="margin-bottom:8px">Completed Tests (Pending 7-day Mistake Drills: ${stats.pendingMistakeVaultCount})</div>
+      <table>
+        <thead><tr><th>Test</th><th>Score</th><th>Accuracy</th><th>Time (P / C / B)</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  </div>
+  <script>
+    const STATS = ${safeJson};
+    const svg = document.getElementById("chart");
+    const hist = STATS.history || [];
+    if (hist.length === 0) {
+      svg.innerHTML = '<text x="350" y="95" text-anchor="middle" fill="#64748b" font-size="14">No tests submitted yet</text>';
+    } else {
+      const padL = 40, padR = 20, padT = 18, padB = 26, w = 700 - padL - padR, h = 180 - padT - padB;
+      let out = '<line x1="' + padL + '" y1="' + (padT + h) + '" x2="' + (padL + w) + '" y2="' + (padT + h) + '" stroke="#334155"/>';
+      const pts = hist.map((item, idx) => {
+        const x = hist.length === 1 ? padL + w / 2 : padL + (idx / (hist.length - 1)) * w;
+        const y = padT + h - (Math.max(0, item.totalMarks) / 720) * h;
+        return { x, y, marks: item.totalMarks };
+      });
+      if (pts.length > 1) {
+        out += '<polyline fill="none" stroke="#38bdf8" stroke-width="3" points="' + pts.map(p => p.x + ',' + p.y).join(' ') + '"/>';
+      }
+      pts.forEach((p, idx) => {
+        out += '<circle cx="' + p.x + '" cy="' + p.y + '" r="5" fill="#22c55e"/>';
+        out += '<text x="' + p.x + '" y="' + (p.y - 10) + '" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">' + p.marks + '</text>';
+        out += '<text x="' + p.x + '" y="172" text-anchor="middle" fill="#94a3b8" font-size="10">T' + (idx + 1) + '</text>';
+      });
+      svg.innerHTML = out;
+    }
+  </script>
+</body>
+</html>`;
   }
 
   public renderTestPageHtml(session: Awaited<ReturnType<NeetLiveTestService["getPublicSessionView"]>>): string {
@@ -465,7 +841,7 @@ export class NeetLiveTestService {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>NEET Live OMR — ${safeTitle}</title>
   <style>
-    :root { --bg:#0b1120; --card:#111a2e; --border:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --green:#22c55e; --red:#ef4444; }
+    :root { --bg:#0b1120; --card:#111a2e; --border:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --green:#22c55e; --red:#ef4444; --warn:#f59e0b; }
     * { box-sizing:border-box; }
     body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); padding-bottom:88px; }
     header { position:sticky; top:0; z-index:20; background:rgba(11,17,32,.95); backdrop-filter:blur(8px); border-bottom:1px solid var(--border); padding:12px 16px; }
@@ -473,6 +849,8 @@ export class NeetLiveTestService {
     .title { font-weight:700; font-size:16px; line-height:1.25; }
     .sub { font-size:12px; color:var(--muted); margin-top:2px; }
     .timer { font-variant-numeric:tabular-nums; font-weight:700; background:#1e293b; border:1px solid #334155; padding:6px 12px; border-radius:10px; color:var(--accent); white-space:nowrap; }
+    .timer.warn { color:#fef3c7; background:#78350f; border-color:var(--warn); }
+    .timer.crit { color:#fee2e2; background:#7f1d1d; border-color:var(--red); }
     .tabs { display:flex; gap:8px; overflow-x:auto; max-width:920px; margin:10px auto 0; padding-bottom:2px; }
     .tab { border:1px solid var(--border); background:var(--card); color:var(--muted); padding:6px 12px; border-radius:999px; font-size:13px; cursor:pointer; white-space:nowrap; }
     .tab.active { background:var(--accent); color:#082f49; border-color:var(--accent); font-weight:700; }
@@ -501,7 +879,7 @@ export class NeetLiveTestService {
     <div class="hdr-top">
       <div>
         <div class="title">${safeTitle}</div>
-        <div class="sub">${safeDate} • ${safeMode} • NEET Marking (+4 / -1 / 0)</div>
+        <div class="sub">${safeDate} • ${safeMode} • Strict 3h Exam Mode (+4 / -1 / 0)</div>
       </div>
       <div class="timer" id="timer">03:00:00</div>
     </div>
@@ -518,7 +896,10 @@ export class NeetLiveTestService {
 
   <footer id="footer" class="hidden">
     <div class="ftr-in">
-      <div id="counts" style="font-size:14px;font-weight:600">Attempted: 0 / 180</div>
+      <div>
+        <div id="counts" style="font-size:14px;font-weight:600">Attempted: 0 / 180</div>
+        <div id="timeSpentMini" style="font-size:11px;color:#94a3b8">Phy 0m • Chem 0m • Bio 0m</div>
+      </div>
       <button class="btn" id="submitBtn">Submit Test</button>
     </div>
   </footer>
@@ -526,16 +907,42 @@ export class NeetLiveTestService {
   <script>
     const SESSION = ${safeMetaJson};
     const STORAGE_KEY = "neet_omr_" + SESSION.sessionId;
+    const START_KEY = "neet_omr_start_" + SESSION.sessionId;
+    const TIME_KEY = "neet_omr_time_" + SESSION.sessionId;
+    const EXAM_SEC = 180 * 60;
+
     let answers = {};
     let currentFilter = "all";
+    let activeSubjectBucket = "Physics";
+    let timeSpent = { Physics: 0, Chemistry: 0, Biology: 0 };
+    let isSubmitting = false;
 
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
       if (saved && typeof saved === "object") answers = saved;
+      const savedTime = JSON.parse(localStorage.getItem(TIME_KEY) || "{}");
+      if (savedTime && typeof savedTime === "object") {
+        timeSpent.Physics = Number(savedTime.Physics) || 0;
+        timeSpent.Chemistry = Number(savedTime.Chemistry) || 0;
+        timeSpent.Biology = Number(savedTime.Biology) || 0;
+      }
+    } catch {}
+
+    let startedAtMs = Date.now();
+    try {
+      const rawStart = Number(localStorage.getItem(START_KEY));
+      if (rawStart && rawStart > 0 && rawStart <= Date.now()) {
+        startedAtMs = rawStart;
+      } else {
+        localStorage.setItem(START_KEY, String(startedAtMs));
+      }
     } catch {}
 
     function saveDraft() {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(answers)); } catch {}
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(answers));
+        localStorage.setItem(TIME_KEY, JSON.stringify(timeSpent));
+      } catch {}
     }
 
     function subjectOf(q) {
@@ -548,6 +955,7 @@ export class NeetLiveTestService {
       document.getElementById("tabs").classList.add("hidden");
       document.getElementById("footer").classList.add("hidden");
       document.getElementById("timer").textContent = "SUBMITTED";
+      document.getElementById("timer").className = "timer";
       const main = document.getElementById("main");
       if (data.scoreReport) {
         const r = data.scoreReport;
@@ -562,6 +970,7 @@ export class NeetLiveTestService {
           '<p>Accuracy: <strong>' + r.accuracyPercent + '%</strong></p>' +
           '<div class="subj-list">' + rows + '</div>' +
           '<p style="margin-top:14px;color:#94a3b8;font-size:13px">' + (data.resultSent ? 'Result aapke WhatsApp par bhej diya gaya hai.' : 'Result jald hi WhatsApp par bheja jayega.') + '</p>' +
+          '<p style="margin-top:10px"><a href="/neet-stats" style="color:#38bdf8">📊 View Full NEET Progress Dashboard</a></p>' +
           '</div>';
       } else {
         main.innerHTML =
@@ -576,12 +985,14 @@ export class NeetLiveTestService {
     function updateCounts() {
       const attempted = Object.keys(answers).length;
       document.getElementById("counts").textContent = "Attempted: " + attempted + " / 180";
+      document.getElementById("timeSpentMini").textContent =
+        "Phy " + Math.round(timeSpent.Physics / 60) + "m • Chem " + Math.round(timeSpent.Chemistry / 60) + "m • Bio " + Math.round(timeSpent.Biology / 60) + "m";
     }
 
     function renderOmr() {
       const main = document.getElementById("main");
       document.getElementById("footer").classList.remove("hidden");
-      let html = '<div class="info-bar"><span>WhatsApp par bheje gaye PDF se questions padhein aur yahan OMR bubbles mark karein.</span><span>Tap marked bubble again to clear</span></div><div class="grid">';
+      let html = '<div class="info-bar"><span>Strict 3h Exam Timer active (auto-submits at 00:00:00).</span><span>Tap marked bubble again to clear</span></div><div class="grid">';
       for (let q = 1; q <= 180; q++) {
         if (currentFilter === "phy" && q > 45) continue;
         if (currentFilter === "chem" && (q < 46 || q > 90)) continue;
@@ -599,11 +1010,56 @@ export class NeetLiveTestService {
       updateCounts();
     }
 
+    async function performSubmit(auto) {
+      if (isSubmitting || SESSION.status === "submitted") return;
+      if (!auto) {
+        const attempted = Object.keys(answers).length;
+        const unattempted = 180 - attempted;
+        if (!confirm("Submit NEET Test?\\nAttempted: " + attempted + "\\nUnattempted: " + unattempted + "\\n\\nSubmit karne ke 30 min baad result WhatsApp par aayega.")) {
+          return;
+        }
+      }
+      isSubmitting = true;
+      const btn = document.getElementById("submitBtn");
+      btn.disabled = true;
+      btn.textContent = auto ? "Auto-Submitting..." : "Submitting...";
+      try {
+        const res = await fetch("/api/neet-test/" + encodeURIComponent(SESSION.sessionId) + "/submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ answers, timeSpentSeconds: timeSpent, autoSubmitted: Boolean(auto) })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          alert(data.error || "Submit failed");
+          isSubmitting = false;
+          btn.disabled = false;
+          btn.textContent = "Submit Test";
+          return;
+        }
+        try {
+          localStorage.removeItem(STORAGE_KEY);
+          localStorage.removeItem(START_KEY);
+          localStorage.removeItem(TIME_KEY);
+        } catch {}
+        SESSION.status = "submitted";
+        SESSION.resultDueAt = data.resultDueAt;
+        SESSION.resultDueIst = data.resultDueIst;
+        renderSubmittedView(SESSION);
+      } catch (err) {
+        isSubmitting = false;
+        if (!auto) alert("Network error submitting test. Please retry.");
+        btn.disabled = false;
+        btn.textContent = "Submit Test";
+      }
+    }
+
     document.getElementById("main").addEventListener("click", (e) => {
       const btn = e.target.closest(".opt");
       if (!btn) return;
       const q = Number(btn.dataset.q);
       const o = Number(btn.dataset.o);
+      activeSubjectBucket = subjectOf(q);
       if (answers[q] === o) delete answers[q];
       else answers[q] = o;
       saveDraft();
@@ -617,56 +1073,39 @@ export class NeetLiveTestService {
       const tab = e.target.closest(".tab");
       if (!tab) return;
       currentFilter = tab.dataset.filter;
+      if (currentFilter === "phy") activeSubjectBucket = "Physics";
+      else if (currentFilter === "chem") activeSubjectBucket = "Chemistry";
+      else if (currentFilter === "bio") activeSubjectBucket = "Biology";
       document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t === tab));
       renderOmr();
     });
 
-    document.getElementById("submitBtn").addEventListener("click", async () => {
-      const attempted = Object.keys(answers).length;
-      const unattempted = 180 - attempted;
-      if (!confirm("Submit NEET Test?\\nAttempted: " + attempted + "\\nUnattempted: " + unattempted + "\\n\\nSubmit karne ke 30 min baad result WhatsApp par aayega.")) {
-        return;
-      }
-      const btn = document.getElementById("submitBtn");
-      btn.disabled = true;
-      btn.textContent = "Submitting...";
-      try {
-        const res = await fetch("/api/neet-test/" + encodeURIComponent(SESSION.sessionId) + "/submit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ answers })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          alert(data.error || "Submit failed");
-          btn.disabled = false;
-          btn.textContent = "Submit Test";
-          return;
-        }
-        try { localStorage.removeItem(STORAGE_KEY); } catch {}
-        SESSION.status = "submitted";
-        SESSION.resultDueAt = data.resultDueAt;
-        SESSION.resultDueIst = data.resultDueIst;
-        renderSubmittedView(SESSION);
-      } catch (err) {
-        alert("Network error submitting test. Please retry.");
-        btn.disabled = false;
-        btn.textContent = "Submit Test";
-      }
-    });
+    document.getElementById("submitBtn").addEventListener("click", () => performSubmit(false));
 
     if (SESSION.status === "submitted") {
       renderSubmittedView(SESSION);
     } else {
       renderOmr();
-      let remainingSec = 180 * 60;
       setInterval(() => {
         if (SESSION.status === "submitted") return;
-        if (remainingSec > 0) remainingSec--;
+        const elapsed = Math.floor((Date.now() - startedAtMs) / 1000);
+        const remainingSec = Math.max(0, EXAM_SEC - elapsed);
+        timeSpent[activeSubjectBucket] = (timeSpent[activeSubjectBucket] || 0) + 1;
+        if (elapsed % 10 === 0) saveDraft();
+        updateCounts();
+
         const h = String(Math.floor(remainingSec / 3600)).padStart(2, "0");
         const m = String(Math.floor((remainingSec % 3600) / 60)).padStart(2, "0");
         const s = String(remainingSec % 60).padStart(2, "0");
-        document.getElementById("timer").textContent = h + ":" + m + ":" + s;
+        const timerEl = document.getElementById("timer");
+        timerEl.textContent = h + ":" + m + ":" + s;
+        if (remainingSec <= 300) timerEl.className = "timer crit";
+        else if (remainingSec <= 900) timerEl.className = "timer warn";
+        else timerEl.className = "timer";
+
+        if (remainingSec === 0) {
+          performSubmit(true);
+        }
       }, 1000);
     }
   </script>

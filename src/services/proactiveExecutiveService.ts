@@ -388,8 +388,8 @@ Otherwise return {"hasEvent": false}`;
   /**
    * Generates a dynamic AI Chief-of-Staff Morning Briefing synthesized with Gemini.
    */
-  public async generateChiefOfStaffMorningBriefing(): Promise<string> {
-    const todayStr = accurateTimeService.now().toLocaleDateString("en-IN", {
+  public async generateChiefOfStaffMorningBriefing(nowMs: number = accurateTimeService.now().getTime()): Promise<string> {
+    const todayStr = new Date(nowMs).toLocaleDateString("en-IN", {
       timeZone: "Asia/Kolkata",
       weekday: "long",
       day: "numeric",
@@ -397,7 +397,15 @@ Otherwise return {"hasEvent": false}`;
       year: "numeric",
     });
 
-    const pendingCheck = await this.checkPendingUnansweredMessages(3);
+    const canIncludeUnanswered =
+      nowMs - this.lastUnansweredAlertTs >= ProactiveExecutiveService.UNANSWERED_ALERT_COOLDOWN_MS;
+    const pendingCheck = canIncludeUnanswered
+      ? await this.checkPendingUnansweredMessages(3)
+      : { count: 0, alerts: [], formattedSummary: "" };
+    if (canIncludeUnanswered && pendingCheck.count > 0) {
+      this.lastUnansweredAlertTs = nowMs;
+      this.lastUnansweredCheckTs = nowMs;
+    }
     const { unifiedMemoryService } = await import("./unifiedMemoryService");
     const facts = await unifiedMemoryService.listAllFacts();
     const topFacts = facts.slice(0, 5).map((f) => `- [${f.category}] ${f.fact}`).join("\n");
@@ -430,10 +438,13 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
   }
 
   // ── 4. 24/7 AUTOMATED BACKGROUND CRON DAEMON (RENDER READY) ───────────────
+  private static readonly UNANSWERED_ALERT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+  private static readonly UNANSWERED_SCAN_INTERVAL_MS = 60 * 60 * 1000;
   private cronIntervalTimer: any = null;
   private lastBriefingDateStr: string = "";
   private lastNightlyCleanupDateStr: string = "";
   private lastUnansweredAlertTs: number = 0;
+  private lastUnansweredCheckTs: number = 0;
   private isStateHydrated: boolean = false;
   private stateHydratePromise: Promise<void> | null = null;
 
@@ -449,9 +460,6 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
           if (typeof d.lastBriefingDateStr === "string") this.lastBriefingDateStr = d.lastBriefingDateStr;
           if (typeof d.lastNightlyCleanupDateStr === "string") this.lastNightlyCleanupDateStr = d.lastNightlyCleanupDateStr;
           if (typeof d.lastUnansweredAlertTs === "number") this.lastUnansweredAlertTs = d.lastUnansweredAlertTs;
-        }
-        if (this.lastUnansweredAlertTs === 0) {
-          this.lastUnansweredAlertTs = accurateTimeService.now().getTime();
         }
         this.isStateHydrated = true;
       } catch {
@@ -482,6 +490,7 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
     this.lastBriefingDateStr = "";
     this.lastNightlyCleanupDateStr = "";
     this.lastUnansweredAlertTs = 0;
+    this.lastUnansweredCheckTs = 0;
     this.isStateHydrated = false;
     this.stateHydratePromise = null;
   }
@@ -520,7 +529,7 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
       this.lastBriefingDateStr = istDateStr;
       stateChanged = true;
       console.log(`[ProactiveExecutive] ☀️ Triggering automated morning briefing for ${istDateStr}...`);
-      const briefingText = await this.generateChiefOfStaffMorningBriefing();
+      const briefingText = await this.generateChiefOfStaffMorningBriefing(now.getTime());
 
       // Broadcast to WhatsApp and Telegram
       await this.broadcastToBoss(briefingText);
@@ -538,15 +547,20 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
       }
     }
 
-    // 2. Hourly Unanswered Messages Sentinel (Between 9 AM and 10 PM IST)
+    // 2. Daily Unanswered Messages Sentinel (At most once every 24 hours, between 9 AM and 10 PM IST)
     const nowTs = now.getTime();
-    if (hour >= 9 && hour <= 22 && nowTs - this.lastUnansweredAlertTs > 60 * 60 * 1000) {
-      // Stamp cooldown before querying so zero-result checks and slow runs never re-poll every 60s
-      this.lastUnansweredAlertTs = nowTs;
-      stateChanged = true;
+    if (
+      hour >= 9 &&
+      hour <= 22 &&
+      nowTs - this.lastUnansweredAlertTs >= ProactiveExecutiveService.UNANSWERED_ALERT_COOLDOWN_MS &&
+      nowTs - this.lastUnansweredCheckTs >= ProactiveExecutiveService.UNANSWERED_SCAN_INTERVAL_MS
+    ) {
+      this.lastUnansweredCheckTs = nowTs;
       const res = await this.checkPendingUnansweredMessages(3);
       if (res.count > 0) {
-        console.log(`[ProactiveExecutive] 📬 Unanswered messages detected (${res.count} pending). Sending sentinel alert...`);
+        this.lastUnansweredAlertTs = nowTs;
+        stateChanged = true;
+        console.log(`[ProactiveExecutive] 📬 Unanswered messages detected (${res.count} pending). Sending 24h sentinel alert...`);
         await this.broadcastToBoss(`⚠️ *Unanswered Messages Reminder:*\n\n${res.formattedSummary}`);
       }
     }

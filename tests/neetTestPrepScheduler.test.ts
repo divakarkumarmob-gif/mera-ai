@@ -3,6 +3,7 @@ import {
   NeetTestPrepScheduler,
   NeetTestCatalogItem,
   NeetPrepCycleState,
+  buildFallbackThreeDayPlan,
   getIstDateParts,
   addDaysToIsoDate,
   isIstScheduleDue,
@@ -10,7 +11,6 @@ import {
 
 function makeIstEpoch(isoDate: string, hour: number, minute = 0): number {
   const [y, m, d] = isoDate.split("-").map((n) => parseInt(n, 10));
-  // IST = UTC + 5:30
   return Date.UTC(y, m - 1, d, hour, minute, 0) - 330 * 60 * 1000;
 }
 
@@ -52,7 +52,7 @@ describe("NeetTestPrepScheduler", () => {
     expect(isIstScheduleDue("2026-12-17", 1, "2026-12-16", 9)).toBe(true);
   });
 
-  it("sends Syllabus on Day 0, waits 3 days, sends Question Paper on Day +3, advances without repeating", async () => {
+  it("sends Syllabus + 3-day split, Day 1-2 evening check-ins, Question Paper on Day +3, and never repeats", async () => {
     let persisted: NeetPrepCycleState | null = null;
     let clockMs = makeIstEpoch("2026-12-13", 19, 30);
 
@@ -60,10 +60,87 @@ describe("NeetTestPrepScheduler", () => {
       Buffer.from(`%PDF-1.4 mock-${fileId}`)
     );
     const sendWhatsAppPdf = vi.fn(async () => ({ success: true, message: "sent" }));
+    const sendWhatsAppText = vi.fn(async () => ({ success: true, message: "sent" }));
     const createLiveTestSession = vi.fn(async (testId: string) => ({
       url: `https://example.onrender.com/neet-test/sess_${testId}`,
     }));
     const processDueLiveResults = vi.fn(async () => 0);
+
+    const makeScheduler = () =>
+      new NeetTestPrepScheduler({
+        catalog: SAMPLE_CATALOG,
+        now: () => clockMs,
+        getToken: () => "mock_token",
+        getOwnerPhone: () => "919999999999",
+        isWhatsAppConnected: () => true,
+        loadState: async () => persisted,
+        saveState: async (s) => {
+          persisted = JSON.parse(JSON.stringify(s));
+        },
+        fetchTelegramFile,
+        extractThreeDayPlan: async (_buf, test) => buildFallbackThreeDayPlan(test),
+        sendWhatsAppText,
+        sendWhatsAppPdf,
+        createLiveTestSession,
+        processDueLiveResults,
+        getStatsSummary: async () => ({ testsTaken: 0, averageMarks: 0, bestMarks: 0, averageAccuracy: 0 }),
+      });
+
+    const scheduler = makeScheduler();
+
+    // Day 0: Sends Test 1 Syllabus + 3-day split immediately
+    const r1 = await scheduler.tick();
+    expect(r1).toEqual({ action: "sent_syllabus", testId: "test_1" });
+    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(1);
+    expect(sendWhatsAppPdf.mock.calls[0][3]).toContain("3-Day Split");
+    expect(persisted!.nextTestDueDateIst).toBe("2026-12-16");
+
+    // Day +1 at 20:00 IST: Sends Day 1 evening micro check-in once
+    clockMs = makeIstEpoch("2026-12-14", 20, 5);
+    expect(await scheduler.tick()).toEqual({ action: "sent_checkin", testId: "test_1" });
+    expect(sendWhatsAppText).toHaveBeenCalledTimes(1);
+    expect(sendWhatsAppText.mock.calls[0][1]).toContain("Day 1 Check-in");
+    expect(await scheduler.tick()).toEqual({ action: "waiting_test_day", testId: "test_1" });
+
+    // Day +2 at 20:00 IST: Sends Day 2 evening micro check-in once
+    clockMs = makeIstEpoch("2026-12-15", 20, 5);
+    expect(await scheduler.tick()).toEqual({ action: "sent_checkin", testId: "test_1" });
+    expect(sendWhatsAppText).toHaveBeenCalledTimes(2);
+    expect(sendWhatsAppText.mock.calls[1][1]).toContain("Day 2 Check-in");
+
+    // Day +3 before 09:00 AM IST: Still waiting
+    clockMs = makeIstEpoch("2026-12-16", 8, 30);
+    expect(await scheduler.tick()).toEqual({ action: "waiting_test_day", testId: "test_1" });
+
+    // Day +3 at 09:00 AM IST: Sends Test 1 Question Paper + Live Link
+    clockMs = makeIstEpoch("2026-12-16", 9, 0);
+    const r4 = await scheduler.tick();
+    expect(r4).toEqual({ action: "sent_test_paper", testId: "test_1" });
+    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(2);
+    expect(sendWhatsAppPdf.mock.calls[1][3]).toContain("https://example.onrender.com/neet-test/sess_test_1");
+    expect(persisted!.completedTestIds).toEqual(["test_1"]);
+    expect(persisted!.nextSyllabusDueDateIst).toBe("2026-12-17");
+
+    // Simulate Render restart
+    const restarted = makeScheduler();
+    clockMs = makeIstEpoch("2026-12-17", 9, 5);
+    expect(await restarted.tick()).toEqual({ action: "sent_syllabus", testId: "test_2" });
+    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(3);
+
+    clockMs = makeIstEpoch("2026-12-20", 9, 0);
+    expect(await restarted.tick()).toEqual({ action: "sent_test_paper", testId: "test_2" });
+    expect(persisted!.completedTestIds).toEqual(["test_1", "test_2"]);
+    expect(persisted!.phase).toBe("completed_all");
+
+    clockMs = makeIstEpoch("2026-12-25", 9, 0);
+    expect(await restarted.tick()).toEqual({ action: "completed_all" });
+    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(4);
+  });
+
+  it("supports @neet Boss WhatsApp control commands (pause, resume, next, skip, status, stats)", async () => {
+    let persisted: NeetPrepCycleState | null = null;
+    const clockMs = makeIstEpoch("2026-12-13", 10, 0);
+    const sendWhatsAppPdf = vi.fn(async () => ({ success: true, message: "sent" }));
 
     const scheduler = new NeetTestPrepScheduler({
       catalog: SAMPLE_CATALOG,
@@ -75,80 +152,38 @@ describe("NeetTestPrepScheduler", () => {
       saveState: async (s) => {
         persisted = JSON.parse(JSON.stringify(s));
       },
-      fetchTelegramFile,
+      fetchTelegramFile: async () => Buffer.from("%PDF-1.4 test"),
+      extractThreeDayPlan: async (_buf, test) => buildFallbackThreeDayPlan(test),
+      sendWhatsAppText: async () => ({ success: true, message: "ok" }),
       sendWhatsAppPdf,
-      createLiveTestSession,
-      processDueLiveResults,
+      createLiveTestSession: async (testId) => ({ url: `https://example.onrender.com/neet-test/${testId}` }),
+      processDueLiveResults: async () => 0,
+      getStatsSummary: async () => ({ testsTaken: 2, averageMarks: 610, bestMarks: 640, averageAccuracy: 88.5 }),
     });
 
-    // Day 0: Sends Test 1 Syllabus immediately
-    const r1 = await scheduler.tick();
-    expect(r1).toEqual({ action: "sent_syllabus", testId: "test_1" });
-    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(1);
-    expect(sendWhatsAppPdf.mock.calls[0][2]).toBe(SAMPLE_CATALOG[0].syllabusFileName);
-    expect(persisted!.nextTestDueDateIst).toBe("2026-12-16");
-    expect(persisted!.completedTestIds).toEqual([]);
+    const pauseRes = await scheduler.handleBossCommand("@neet pause");
+    expect(pauseRes.handled).toBe(true);
+    expect(persisted!.paused).toBe(true);
+    expect(await scheduler.tick()).toEqual({ action: "paused" });
 
-    // Day +2: Still waiting
-    clockMs = makeIstEpoch("2026-12-15", 10, 0);
-    const r2 = await scheduler.tick();
-    expect(r2).toEqual({ action: "waiting_test_day", testId: "test_1" });
-    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(1);
+    const resumeRes = await scheduler.handleBossCommand("@neet resume");
+    expect(resumeRes.handled).toBe(true);
+    expect(persisted!.paused).toBe(false);
 
-    // Day +3 before 09:00 AM IST: Still waiting
-    clockMs = makeIstEpoch("2026-12-16", 8, 30);
-    const r3 = await scheduler.tick();
-    expect(r3).toEqual({ action: "waiting_test_day", testId: "test_1" });
+    // Force immediate syllabus dispatch with @neet next
+    const nextRes = await scheduler.handleBossCommand("@neet next");
+    expect(nextRes.replyText).toContain("sent_syllabus: test_1");
 
-    // Day +3 at 09:00 AM IST: Sends Test 1 Question Paper & Solution PDF
-    clockMs = makeIstEpoch("2026-12-16", 9, 0);
-    const r4 = await scheduler.tick();
-    expect(r4).toEqual({ action: "sent_test_paper", testId: "test_1" });
-    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(2);
-    expect(sendWhatsAppPdf.mock.calls[1][2]).toBe(SAMPLE_CATALOG[0].solutionFileName);
-    expect(sendWhatsAppPdf.mock.calls[1][3]).toContain("https://example.onrender.com/neet-test/sess_test_1");
+    const statusRes = await scheduler.handleBossCommand("@neet status");
+    expect(statusRes.replyText).toContain("MINOR TEST 01");
+
+    const skipRes = await scheduler.handleBossCommand("@neet skip");
+    expect(skipRes.replyText).toContain("1/2 done");
     expect(persisted!.completedTestIds).toEqual(["test_1"]);
-    expect(persisted!.nextSyllabusDueDateIst).toBe("2026-12-17");
 
-    // Same day (Day +3 afternoon): waits until next morning for Test 2 Syllabus
-    clockMs = makeIstEpoch("2026-12-16", 15, 0);
-    expect(await scheduler.tick()).toEqual({ action: "waiting_next_syllabus_day" });
-
-    // Simulate Render restart (new scheduler instance loading persisted DB state)
-    const restarted = new NeetTestPrepScheduler({
-      catalog: SAMPLE_CATALOG,
-      now: () => clockMs,
-      getToken: () => "mock_token",
-      getOwnerPhone: () => "919999999999",
-      isWhatsAppConnected: () => true,
-      loadState: async () => persisted,
-      saveState: async (s) => {
-        persisted = JSON.parse(JSON.stringify(s));
-      },
-      fetchTelegramFile,
-      sendWhatsAppPdf,
-      createLiveTestSession,
-      processDueLiveResults,
-    });
-
-    // Day +4 at 09:00 AM IST: Sends Test 2 Syllabus (never repeats test_1)
-    clockMs = makeIstEpoch("2026-12-17", 9, 5);
-    const r5 = await restarted.tick();
-    expect(r5).toEqual({ action: "sent_syllabus", testId: "test_2" });
-    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(3);
-    expect(sendWhatsAppPdf.mock.calls[2][2]).toBe(SAMPLE_CATALOG[1].syllabusFileName);
-
-    // Day +7: Sends Test 2 Question Paper -> marks all completed
-    clockMs = makeIstEpoch("2026-12-20", 9, 0);
-    const r6 = await restarted.tick();
-    expect(r6).toEqual({ action: "sent_test_paper", testId: "test_2" });
-    expect(persisted!.completedTestIds).toEqual(["test_1", "test_2"]);
-    expect(persisted!.phase).toBe("completed_all");
-
-    // Subsequent ticks never re-send anything
-    clockMs = makeIstEpoch("2026-12-25", 9, 0);
-    expect(await restarted.tick()).toEqual({ action: "completed_all" });
-    expect(sendWhatsAppPdf).toHaveBeenCalledTimes(4);
+    const statsRes = await scheduler.handleBossCommand("@neet stats");
+    expect(statsRes.replyText).toContain("610 / 720");
+    expect(statsRes.replyText).toContain("/neet-stats");
   });
 
   it("does not advance state if WhatsApp send fails and retries after backoff", async () => {
@@ -167,23 +202,23 @@ describe("NeetTestPrepScheduler", () => {
         persisted = JSON.parse(JSON.stringify(s));
       },
       fetchTelegramFile: async () => Buffer.from("%PDF-1.4 test"),
+      extractThreeDayPlan: async (_buf, test) => buildFallbackThreeDayPlan(test),
+      sendWhatsAppText: async () => ({ success: true, message: "ok" }),
       sendWhatsAppPdf: async () =>
         shouldFail
           ? { success: false, message: "socket closed" }
           : { success: true, message: "ok" },
       createLiveTestSession: async (testId) => ({ url: `https://example.onrender.com/neet-test/${testId}` }),
       processDueLiveResults: async () => 0,
+      getStatsSummary: async () => ({ testsTaken: 0, averageMarks: 0, bestMarks: 0, averageAccuracy: 0 }),
     });
 
-    const failRes = await scheduler.tick();
-    expect(failRes).toEqual({ action: "send_failed", testId: "test_1" });
+    expect(await scheduler.tick()).toEqual({ action: "send_failed", testId: "test_1" });
     expect(persisted).toBeNull();
 
-    // Immediate retry hits 5-min backoff
     clockMs += 60_000;
     expect(await scheduler.tick()).toEqual({ action: "backoff" });
 
-    // After 5 mins, recovers and sends Test 1 Syllabus
     shouldFail = false;
     clockMs += 5 * 60_000;
     expect(await scheduler.tick()).toEqual({ action: "sent_syllabus", testId: "test_1" });

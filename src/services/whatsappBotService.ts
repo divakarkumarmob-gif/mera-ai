@@ -25,6 +25,7 @@ import { whatsappMetaAiBridgeEngine } from "./whatsapp/whatsappMetaAiBridgeEngin
 import { girlfriendProfileService } from "./girlfriendProfileService";
 import { whatsappAlertDeskService } from "./whatsapp/whatsappAlertDeskService";
 import { fridayStudyService } from "./fridayStudyService";
+import { neetTestPrepScheduler } from "./neetTestPrepScheduler";
 import { whatsappChatQueueEngine } from "./whatsapp/whatsappChatQueueEngine";
 import { whatsappTieredRouterAgent } from "./whatsapp/whatsappTieredRouterAgent";
 
@@ -2286,6 +2287,19 @@ class WhatsAppBotService {
         }
       } catch (studyErr) {
         console.warn("[WhatsAppBot] Friday Study Direct error:", studyErr);
+      }
+    }
+
+    // ── NEET TEST PREP BOSS COMMANDS (@neet status|next|skip|pause|resume|stats) ──
+    if (/^(?:@neet|\/neet)(?:\s|$)/i.test(rawText.trim())) {
+      try {
+        const neetRes = await neetTestPrepScheduler.handleBossCommand(rawText);
+        if (neetRes.handled && neetRes.replyText) {
+          await this.sendHumanLikeMessage(replyJid, neetRes.replyText, rawText, messageKey);
+          return;
+        }
+      } catch (neetErr) {
+        console.warn("[WhatsAppBot] NEET Prep command error:", neetErr);
       }
     }
 

@@ -2,22 +2,22 @@
  * NEET Test Prep 3-Day Cycle Scheduler
  *
  * Automates NEET test preparation for Boss on WhatsApp:
- *  - Day 0: Downloads the next uncompleted test's Syllabus PDF via Telegram Bot API
- *           and sends it to Boss (OWNER_WHATSAPP_NUMBER) on WhatsApp.
- *  - Day +3 (09:00 AM IST): Sends that test's Question Paper & Solution PDF on WhatsApp,
- *           marks the test ID as completed (never repeated), and schedules the next
- *           uncompleted test's Syllabus for the following morning (09:00 AM IST).
- *
- * State is persisted in Firestore/Turso (`neet_test_prep/boss_cycle`) so Render
- * restarts or free-tier sleeps never repeat or lose progress.
+ *  - Day 0: Downloads the next uncompleted test's Syllabus PDF via Telegram Bot API,
+ *           splits its Physics/Chemistry/Biology chapters into a 3-day plan, and
+ *           sends the Syllabus PDF + 3-day roadmap to Boss on WhatsApp.
+ *  - Day 1 & Day 2 (08:00 PM IST): Sends concise evening micro check-ins with today's target.
+ *  - Day +3 (09:00 AM IST): Sends that test's Question Paper & Solution PDF + Live OMR link,
+ *           marks the test ID as completed (never repeated), and schedules the next test.
+ *  - Supports Boss WhatsApp control commands: @neet status | next | skip | pause | resume | stats
  */
 
 import { db } from "./firebaseAdmin";
 import { accurateTimeService } from "./accurateTimeService";
 import { IST_OFFSET_MS } from "./crossChannelNotifyService";
 import { whatsappBotService } from "./whatsappBotService";
+import { geminiKeyPoolService } from "./geminiKeyPoolService";
 import { ALLEN_NEET_TESTS_CATALOG } from "./allenNeetTestsCatalog";
-import { neetLiveTestService } from "./neetLiveTestService";
+import { getPublicBackendBaseUrl, neetLiveTestService } from "./neetLiveTestService";
 
 export interface NeetTestCatalogItem {
   id: string;
@@ -31,15 +31,24 @@ export interface NeetTestCatalogItem {
   solutionFileId: string;
 }
 
+export interface NeetThreeDayPlan {
+  day1: string;
+  day2: string;
+  day3: string;
+  checkInsSent: string[];
+}
+
 export interface NeetPrepCycleState {
   completedTestIds: string[];
   activeTestId: string | null;
   phase: "awaiting_syllabus" | "awaiting_test_paper" | "completed_all";
+  paused?: boolean;
   syllabusSentAt: number | null;
   syllabusSentDateIst: string | null;
   nextTestDueDateIst: string | null;
   nextSyllabusDueDateIst: string | null;
   lastTestPaperSentAt: number | null;
+  activePlan?: NeetThreeDayPlan | null;
   updatedAt: number;
 }
 
@@ -52,6 +61,8 @@ export interface NeetSchedulerDeps {
   loadState: () => Promise<NeetPrepCycleState | null>;
   saveState: (state: NeetPrepCycleState) => Promise<void>;
   fetchTelegramFile: (token: string, fileId: string) => Promise<Buffer>;
+  extractThreeDayPlan: (pdfBuffer: Buffer, test: NeetTestCatalogItem) => Promise<NeetThreeDayPlan>;
+  sendWhatsAppText: (phone: string, text: string) => Promise<{ success: boolean; message: string }>;
   sendWhatsAppPdf: (
     phone: string,
     buffer: Buffer,
@@ -60,11 +71,18 @@ export interface NeetSchedulerDeps {
   ) => Promise<{ success: boolean; message: string }>;
   createLiveTestSession: (testId: string) => Promise<{ url: string }>;
   processDueLiveResults: (nowMs: number) => Promise<number>;
+  getStatsSummary: () => Promise<{
+    testsTaken: number;
+    averageMarks: number;
+    bestMarks: number;
+    averageAccuracy: number;
+  }>;
 }
 
 const POLL_INTERVAL_MS = 60 * 1000;
 const FAILURE_BACKOFF_MS = 5 * 60 * 1000;
 const SEND_HOUR_IST = 9; // 09:00 AM IST
+const CHECKIN_HOUR_IST = 20; // 08:00 PM IST
 const PREPARATION_DAYS = 3;
 const DOC_COLLECTION = "neet_test_prep";
 const DOC_ID = "boss_cycle";
@@ -107,13 +125,72 @@ export function createDefaultNeetPrepState(nowMs: number): NeetPrepCycleState {
     completedTestIds: [],
     activeTestId: null,
     phase: "awaiting_syllabus",
+    paused: false,
     syllabusSentAt: null,
     syllabusSentDateIst: null,
     nextTestDueDateIst: null,
     nextSyllabusDueDateIst: null,
     lastTestPaperSentAt: null,
+    activePlan: null,
     updatedAt: nowMs,
   };
+}
+
+export function buildFallbackThreeDayPlan(test: NeetTestCatalogItem): NeetThreeDayPlan {
+  return {
+    day1: `Physics + Biology Part 1 (${test.title} syllabus PDF)`,
+    day2: `Chemistry + Biology Part 2 (${test.title} syllabus PDF)`,
+    day3: `Formula & NCERT Quick Revision + Solved Examples`,
+    checkInsSent: [],
+  };
+}
+
+async function extractThreeDayPlanWithGemini(
+  pdfBuffer: Buffer,
+  test: NeetTestCatalogItem
+): Promise<NeetThreeDayPlan> {
+  const fallback = buildFallbackThreeDayPlan(test);
+  if (!geminiKeyPoolService.hasAvailableKey()) return fallback;
+
+  try {
+    const alloc = geminiKeyPoolService.getClient({ priority: "background" });
+    const prompt =
+      `You are a NEET UG study planner. Read this Allen test syllabus PDF and split the Physics, Chemistry, and Biology chapters evenly into a crisp 3-day study plan. ` +
+      `Return ONLY raw JSON (no markdown fences) with exact keys {"day1":"...","day2":"...","day3":"..."}. Each value should be under 110 characters naming the actual chapters.`;
+
+    const response = await alloc.client.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType: "application/pdf", data: pdfBuffer.toString("base64") } },
+          ],
+        },
+      ],
+    });
+    geminiKeyPoolService.recordSuccess(alloc.keyIndex);
+
+    const rawText = (response.text || "").trim().replace(/^```json\s*|\s*```$/g, "");
+    const parsed = JSON.parse(rawText);
+    if (
+      parsed &&
+      typeof parsed.day1 === "string" &&
+      typeof parsed.day2 === "string" &&
+      typeof parsed.day3 === "string"
+    ) {
+      return {
+        day1: parsed.day1.slice(0, 140),
+        day2: parsed.day2.slice(0, 140),
+        day3: parsed.day3.slice(0, 140),
+        checkInsSent: [],
+      };
+    }
+  } catch (err) {
+    console.warn("[NeetTestPrepScheduler] Syllabus Gemini split fallback:", sanitizeLogError(err));
+  }
+  return fallback;
 }
 
 function sanitizeLogError(err: unknown, token?: string): string {
@@ -177,10 +254,13 @@ export class NeetTestPrepScheduler {
         await db.collection(DOC_COLLECTION).doc(DOC_ID).set(state, { merge: false });
       },
       fetchTelegramFile: downloadPdfFromTelegram,
+      extractThreeDayPlan: extractThreeDayPlanWithGemini,
+      sendWhatsAppText: (phone, text) => whatsappBotService.sendMessage(phone, text),
       sendWhatsAppPdf: (phone, buffer, fileName, caption) =>
         whatsappBotService.sendDocumentMessage(phone, buffer, fileName, caption, "application/pdf"),
       createLiveTestSession: (testId) => neetLiveTestService.createTestSession(testId),
       processDueLiveResults: (nowMs) => neetLiveTestService.processDueResults(nowMs),
+      getStatsSummary: () => neetLiveTestService.getStatsSnapshot(),
       ...customDeps,
     };
   }
@@ -228,7 +308,51 @@ export class NeetTestPrepScheduler {
     await this.deps.saveState(state);
   }
 
-  public async tick(): Promise<{ action: string; testId?: string }> {
+  private async maybeSendMicroCheckIn(
+    state: NeetPrepCycleState,
+    activeTest: NeetTestCatalogItem,
+    todayIst: string,
+    hourIst: number,
+    ownerPhone: string,
+    nowMs: number
+  ): Promise<boolean> {
+    if (!state.syllabusSentDateIst || state.paused) return false;
+
+    const day1Date = addDaysToIsoDate(state.syllabusSentDateIst, 1);
+    const day2Date = addDaysToIsoDate(state.syllabusSentDateIst, 2);
+    const sentList = state.activePlan?.checkInsSent || [];
+
+    let checkInKey: "day1" | "day2" | null = null;
+    if (todayIst === day1Date && hourIst >= CHECKIN_HOUR_IST && !sentList.includes("day1")) {
+      checkInKey = "day1";
+    } else if (todayIst === day2Date && hourIst >= CHECKIN_HOUR_IST && !sentList.includes("day2")) {
+      checkInKey = "day2";
+    }
+    if (!checkInKey) return false;
+
+    const plan = state.activePlan || buildFallbackThreeDayPlan(activeTest);
+    const targetText = checkInKey === "day1" ? plan.day1 : plan.day2;
+    const msg =
+      checkInKey === "day1"
+        ? `📚 *NEET Prep — Day 1 Check-in* ⏳\n\nTest: *${activeTest.title}*\n🎯 *Aaj ka Target:* ${targetText}\n\nKitna complete hua Boss? Kal Day 2 ke baad parsao test hai! 💪`
+        : `⚡ *NEET Prep — Day 2 Check-in (Kal Test Hai!)* 🎯\n\nTest: *${activeTest.title}*\n🎯 *Aaj ka Target:* ${targetText}\n\nKal subah *09:00 AM IST* par Question Paper + Live OMR link aayega. Last revision tight rakhein Boss! 🔥`;
+
+    const res = await this.deps.sendWhatsAppText(ownerPhone, msg);
+    if (!res.success) return false;
+
+    const nextPlan: NeetThreeDayPlan = {
+      ...plan,
+      checkInsSent: [...sentList, checkInKey],
+    };
+    await this.persistState({
+      ...state,
+      activePlan: nextPlan,
+      updatedAt: nowMs,
+    });
+    return true;
+  }
+
+  public async tick(options: { forceNow?: boolean } = {}): Promise<{ action: string; testId?: string }> {
     if (this.isChecking) return { action: "busy" };
     const nowMs = this.deps.now();
 
@@ -241,7 +365,7 @@ export class NeetTestPrepScheduler {
       }
     }
 
-    if (this.lastFailureAt > 0 && nowMs - this.lastFailureAt < FAILURE_BACKOFF_MS) {
+    if (!options.forceNow && this.lastFailureAt > 0 && nowMs - this.lastFailureAt < FAILURE_BACKOFF_MS) {
       return { action: "backoff" };
     }
 
@@ -260,6 +384,9 @@ export class NeetTestPrepScheduler {
       if (state.phase === "completed_all") {
         return { action: "completed_all" };
       }
+      if (state.paused && !options.forceNow) {
+        return { action: "paused" };
+      }
 
       const { dateStr: todayIst, hour: hourIst } = getIstDateParts(nowMs);
       const completedSet = new Set(state.completedTestIds);
@@ -274,14 +401,23 @@ export class NeetTestPrepScheduler {
             activeTestId: null,
             phase: "awaiting_syllabus",
             nextTestDueDateIst: null,
+            activePlan: null,
             updatedAt: nowMs,
           };
           await this.persistState(recovered);
           return { action: "recovered_invalid_active" };
         }
 
-        if (!isIstScheduleDue(todayIst, hourIst, state.nextTestDueDateIst, SEND_HOUR_IST)) {
-          return { action: "waiting_test_day", testId: activeTest.id };
+        if (!options.forceNow && !isIstScheduleDue(todayIst, hourIst, state.nextTestDueDateIst, SEND_HOUR_IST)) {
+          const sentCheckIn = await this.maybeSendMicroCheckIn(
+            state,
+            activeTest,
+            todayIst,
+            hourIst,
+            ownerPhone,
+            nowMs
+          );
+          return { action: sentCheckIn ? "sent_checkin" : "waiting_test_day", testId: activeTest.id };
         }
 
         const pdfBuffer = await this.deps.fetchTelegramFile(token, activeTest.solutionFileId);
@@ -321,11 +457,13 @@ export class NeetTestPrepScheduler {
           completedTestIds: nextCompletedIds,
           activeTestId: null,
           phase: hasRemaining ? "awaiting_syllabus" : "completed_all",
+          paused: false,
           syllabusSentAt: state.syllabusSentAt,
           syllabusSentDateIst: state.syllabusSentDateIst,
           nextTestDueDateIst: null,
           nextSyllabusDueDateIst: hasRemaining ? addDaysToIsoDate(todayIst, 1) : null,
           lastTestPaperSentAt: nowMs,
+          activePlan: null,
           updatedAt: nowMs,
         };
         await this.persistState(nextState);
@@ -336,6 +474,7 @@ export class NeetTestPrepScheduler {
 
       // Phase: awaiting_syllabus
       if (
+        !options.forceNow &&
         state.nextSyllabusDueDateIst &&
         !isIstScheduleDue(todayIst, hourIst, state.nextSyllabusDueDateIst, SEND_HOUR_IST)
       ) {
@@ -349,6 +488,7 @@ export class NeetTestPrepScheduler {
           activeTestId: null,
           phase: "completed_all",
           nextSyllabusDueDateIst: null,
+          activePlan: null,
           updatedAt: nowMs,
         };
         await this.persistState(doneState);
@@ -356,11 +496,16 @@ export class NeetTestPrepScheduler {
       }
 
       const syllabusBuffer = await this.deps.fetchTelegramFile(token, nextTest.syllabusFileId);
+      const plan = await this.deps.extractThreeDayPlan(syllabusBuffer, nextTest);
       const testDueDate = addDaysToIsoDate(todayIst, PREPARATION_DAYS);
       const caption =
         `📘 *NEET Prep — Naya 3-Day Target!* 🔥\n\n` +
         `Test: *${nextTest.title}* _(${nextTest.date} | ${nextTest.mode})_\n` +
-        `⏳ Agle *3 din* is syllabus ki taiyari karein — *${testDueDate}* (09:00 AM IST) ko iska Question Paper & Solution PDF WhatsApp par bhej diya jayega! 🚀`;
+        `🗓️ *3-Day Split:*\n` +
+        `• *Day 1:* ${plan.day1}\n` +
+        `• *Day 2:* ${plan.day2}\n` +
+        `• *Day 3:* ${plan.day3}\n\n` +
+        `⏳ *${testDueDate}* (09:00 AM IST) ko iska Question Paper + Live OMR Link WhatsApp par aayega! 🚀`;
 
       const sendRes = await this.deps.sendWhatsAppPdf(
         ownerPhone,
@@ -378,11 +523,13 @@ export class NeetTestPrepScheduler {
         completedTestIds: state.completedTestIds,
         activeTestId: nextTest.id,
         phase: "awaiting_test_paper",
+        paused: false,
         syllabusSentAt: nowMs,
         syllabusSentDateIst: todayIst,
         nextTestDueDateIst: testDueDate,
         nextSyllabusDueDateIst: null,
         lastTestPaperSentAt: state.lastTestPaperSentAt,
+        activePlan: plan,
         updatedAt: nowMs,
       };
       await this.persistState(updatedState);
@@ -398,6 +545,119 @@ export class NeetTestPrepScheduler {
     } finally {
       this.isChecking = false;
     }
+  }
+
+  public async handleBossCommand(rawText: string): Promise<{ handled: boolean; replyText?: string }> {
+    const trimmed = (rawText || "").trim();
+    const match = trimmed.match(/^(?:@neet|\/neet)(?:\s+(.*))?$/i);
+    if (!match) return { handled: false };
+
+    const arg = (match[1] || "status").trim().toLowerCase();
+    const nowMs = this.deps.now();
+    const state = await this.ensureState(nowMs);
+    const totalTests = this.deps.catalog.length;
+    const completedCount = state.completedTestIds.length;
+
+    if (arg === "help") {
+      return {
+        handled: true,
+        replyText:
+          `🎯 *NEET Prep Bot Commands:*\n` +
+          `• \`@neet status\` — Current test & schedule status\n` +
+          `• \`@neet next\` — Abhi agla Syllabus ya Test PDF bhejein\n` +
+          `• \`@neet skip\` — Current test skip karke next par badhein\n` +
+          `• \`@neet pause\` / \`@neet resume\` — 3-day cycle pause/resume karein\n` +
+          `• \`@neet stats\` — Score summary & live graph dashboard`,
+      };
+    }
+
+    if (arg === "pause") {
+      await this.persistState({ ...state, paused: true, updatedAt: nowMs });
+      return {
+        handled: true,
+        replyText: `⏸️ *NEET Prep Cycle Paused.* Jab resume karna ho toh \`@neet resume\` likh dein. _(Pending 30-min results phir bhi aate rahenge!)_`,
+      };
+    }
+
+    if (arg === "resume") {
+      await this.persistState({ ...state, paused: false, updatedAt: nowMs });
+      return {
+        handled: true,
+        replyText: `▶️ *NEET Prep Cycle Resumed!* Schedule wapas active ho gaya hai.`,
+      };
+    }
+
+    if (arg === "skip") {
+      const completedSet = new Set(state.completedTestIds);
+      const targetId =
+        state.activeTestId || this.deps.catalog.find((t) => !completedSet.has(t.id))?.id || null;
+      if (!targetId) {
+        return { handled: true, replyText: `✅ Sabhi ${totalTests} tests pehle hi complete ho chuke hain!` };
+      }
+      completedSet.add(targetId);
+      const hasRemaining = this.deps.catalog.some((t) => !completedSet.has(t.id));
+      await this.persistState({
+        ...state,
+        completedTestIds: Array.from(completedSet),
+        activeTestId: null,
+        phase: hasRemaining ? "awaiting_syllabus" : "completed_all",
+        nextTestDueDateIst: null,
+        nextSyllabusDueDateIst: null,
+        activePlan: null,
+        updatedAt: nowMs,
+      });
+      return {
+        handled: true,
+        replyText: `⏭️ Test skipped (${completedSet.size}/${totalTests} done). Agle test ka syllabus bhejne ke liye \`@neet next\` likhein!`,
+      };
+    }
+
+    if (arg === "next") {
+      const res = await this.tick({ forceNow: true });
+      if (res.action === "sent_syllabus" || res.action === "sent_test_paper") {
+        return { handled: true, replyText: `✅ Done! (${res.action}: ${res.testId})` };
+      }
+      return {
+        handled: true,
+        replyText: `ℹ️ Action result: *${res.action}*${res.testId ? ` (${res.testId})` : ""}`,
+      };
+    }
+
+    if (arg === "stats") {
+      const stats = await this.deps.getStatsSummary();
+      const statsUrl = `${getPublicBackendBaseUrl()}/neet-stats`;
+      return {
+        handled: true,
+        replyText:
+          `📊 *NEET Prep Stats Summary:*\n` +
+          `• Tests Attempted: *${stats.testsTaken}*\n` +
+          `• Average Score: *${stats.averageMarks} / 720*\n` +
+          `• Best Score: *${stats.bestMarks} / 720*\n` +
+          `• Avg Accuracy: *${stats.averageAccuracy}%*\n` +
+          `• Syllabus Progress: *${completedCount} / ${totalTests}*\n\n` +
+          `🔗 *Live Trend Dashboard:* ${statsUrl}`,
+      };
+    }
+
+    // Default: status
+    const activeTest = state.activeTestId
+      ? this.deps.catalog.find((t) => t.id === state.activeTestId)
+      : null;
+    const statsUrl = `${getPublicBackendBaseUrl()}/neet-stats`;
+    return {
+      handled: true,
+      replyText:
+        `🎯 *NEET Prep Status*\n` +
+        `• Progress: *${completedCount} / ${totalTests}* tests completed\n` +
+        `• Cycle State: *${state.paused ? "PAUSED" : state.phase}*\n` +
+        (activeTest
+          ? `• Active Test: *${activeTest.title}* (${activeTest.date})\n• Test PDF Due: *${state.nextTestDueDateIst || "Today"}* (09:00 AM IST)\n`
+          : state.nextSyllabusDueDateIst
+            ? `• Next Syllabus Due: *${state.nextSyllabusDueDateIst}* (09:00 AM IST)\n`
+            : ``) +
+        `• Dashboard: ${statsUrl}\n\n` +
+        `_Commands: \`@neet next\`, \`@neet skip\`, \`@neet pause\`, \`@neet stats\`_`,
+    };
   }
 }
 

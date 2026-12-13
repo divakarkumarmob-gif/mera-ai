@@ -212,4 +212,46 @@ describe("Restart & Redeploy Resilience", () => {
     expect(state.waSent.length).toBe(1);
     expect(state.tgSent.length).toBe(1);
   });
+
+  it("notifies about unanswered messages at most once every 24 hours even across restarts", async () => {
+    const { proactiveExecutiveService } = await import("../src/services/proactiveExecutiveService");
+    proactiveExecutiveService.resetDaemonStateForTest();
+
+    const checkSpy = vi
+      .spyOn(proactiveExecutiveService, "checkPendingUnansweredMessages")
+      .mockResolvedValue({
+        count: 1,
+        alerts: [
+          {
+            platform: "WhatsApp",
+            senderName: "Rahul",
+            senderId: "919876543210",
+            messageText: "Bhai notes bhejna",
+            timestamp: Date.parse("2026-04-12T06:00:00+05:30"),
+            hoursWaiting: 4,
+            priority: "high",
+          },
+        ],
+        formattedSummary: "1 pending message from Rahul",
+      });
+
+    try {
+      // Day 1 at 10:00 AM IST -> sends 1st alert
+      await proactiveExecutiveService.cronTick(new Date("2026-04-12T10:00:00+05:30"));
+      expect(state.waSent.length).toBe(1);
+
+      // 2 hours later, 11 hours later, and next morning 09:00 AM (23h later) after simulated restart -> still NO second alert!
+      await proactiveExecutiveService.cronTick(new Date("2026-04-12T12:00:00+05:30"));
+      await proactiveExecutiveService.cronTick(new Date("2026-04-12T21:00:00+05:30"));
+      proactiveExecutiveService.resetDaemonStateForTest();
+      await proactiveExecutiveService.cronTick(new Date("2026-04-13T09:00:00+05:30"));
+      expect(state.waSent.length).toBe(1);
+
+      // Exactly 24 hours later (Day 2 10:00 AM IST) -> allows the next daily alert
+      await proactiveExecutiveService.cronTick(new Date("2026-04-13T10:00:00+05:30"));
+      expect(state.waSent.length).toBe(2);
+    } finally {
+      checkSpy.mockRestore();
+    }
+  });
 });

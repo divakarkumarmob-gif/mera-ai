@@ -134,6 +134,7 @@ async function startServer() {
       reqPath.startsWith("/api/vobiz/audio/") ||
       reqPath.startsWith("/api/location/") ||
       reqPath.startsWith("/api/neet-test/") ||
+      reqPath === "/api/neet-stats" ||
       reqPath === "/health" ||
       reqPath === "/api/health" ||
       !reqPath.startsWith("/api/")
@@ -191,10 +192,32 @@ async function startServer() {
 
   app.post("/api/neet-test/:sessionId/submit", async (req, res) => {
     try {
-      const result = await neetLiveTestService.submitTestSession(req.params.sessionId, req.body?.answers);
+      const result = await neetLiveTestService.submitTestSession(req.params.sessionId, req.body?.answers, {
+        timeSpentSeconds: req.body?.timeSpentSeconds,
+        autoSubmitted: req.body?.autoSubmitted,
+      });
       return res.status(result.status).json(result);
     } catch {
       return res.status(500).json({ ok: false, error: "Failed to submit test" });
+    }
+  });
+
+  app.get("/neet-stats", async (_req, res) => {
+    try {
+      const stats = await neetLiveTestService.getStatsSnapshot();
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.status(200).send(neetLiveTestService.renderStatsDashboardHtml(stats));
+    } catch {
+      res.status(500).send("Failed to load NEET stats dashboard.");
+    }
+  });
+
+  app.get("/api/neet-stats", async (_req, res) => {
+    try {
+      const stats = await neetLiveTestService.getStatsSnapshot();
+      return res.json({ ok: true, stats });
+    } catch {
+      return res.status(500).json({ ok: false, error: "Failed to load stats" });
     }
   });
 
