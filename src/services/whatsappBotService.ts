@@ -1776,7 +1776,7 @@ class WhatsAppBotService {
                     const cap = (caption || "").trim();
                     const isDocSummaryReq =
                       (isFromOwner && !isGroup) ||
-                      /\b(summary|summarize|summarise|friday\s*summary|analysis|analyze|padho|check|batao|kya\s*hai|explain|routine|schedule|time\s*table|timetable|remind|reminder)\b/i.test(cap) ||
+                      /\b(summary|summarize|summarise|friday\s*summary|analysis|analyze|analyse|padho|check|batao|kya\s*hai|explain|solve|mcq|questions?|syllabus|topics?|notes?|translate|pdf|routine|schedule|time\s*table|timetable|remind|reminder)\b/i.test(cap) ||
                       cap.startsWith("@friday") ||
                       cap.startsWith("@summary") ||
                       cap.startsWith("/summary");
@@ -2332,8 +2332,10 @@ class WhatsAppBotService {
     dialogueStateTrackerService.recordUserTurn(replyJid, rawText);
 
     // 0.05 Recent Media Follow-Up Q&A
+    const hasExplicitMediaRef = /\b(photo|image|picture|pic|pdf|doc|document|file|invoice|bill|receipt|poster|notice|screenshot|chart|slide|isme|is\s*pdf|iss\s*pdf|is\s*file|iss\s*file)\b/i.test(rawText);
     const isGroupOrChatHistoryInstruction =
-      /\b(group|grup|chat|conversation|history|last\s*\d+|msg|message|messages|bhejo|batao|karo|likho|send|forward|avengers|script)\b/i.test(rawText);
+      !hasExplicitMediaRef &&
+      /\b(group|grup|chat|conversation|history|last\s*\d+|msg|message|messages|avengers|script)\b/i.test(rawText);
 
     if (!isGroupOrChatHistoryInstruction) {
       try {

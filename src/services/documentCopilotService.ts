@@ -1,4 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
+import { DEFAULT_GEMINI_MODEL_CHAIN, geminiKeyPoolService } from "./geminiKeyPoolService";
+import { visionMemoryService } from "./visionMemoryService";
 
 export interface DocumentAnalysisResult {
   success: boolean;
@@ -45,10 +47,9 @@ class DocumentCopilotService {
       type = "technical_spec";
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
+    const ai = this.getGenAI();
+    if (ai) {
       try {
-        const ai = new GoogleGenAI({ apiKey });
         const prompt = `You are Friday, DK's elite AI Document Copilot and Legal/Technical Analyst.
 Analyze the following document content thoroughly:
 
@@ -73,8 +74,7 @@ Return a valid JSON object matching this schema EXACTLY:
 }
 Return ONLY valid JSON. No markdown code fences.`;
 
-        const models = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash"];
-        for (const model of models) {
+        for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
           try {
             const resp = await ai.models.generateContent({ model, contents: prompt });
             const raw = resp.text?.trim();
@@ -129,6 +129,65 @@ Return ONLY valid JSON. No markdown code fences.`;
     };
   }
 
+  private getGenAI(): GoogleGenAI | null {
+    if (geminiKeyPoolService.hasAvailableKey()) {
+      return geminiKeyPoolService.getOptimalClient({ priority: "background" }).client;
+    }
+    const apiKey = process.env.GEMINI_API_KEY;
+    return apiKey ? new GoogleGenAI({ apiKey }) : null;
+  }
+
+  /**
+   * Analyzes a raw PDF / document Buffer (supports multimodal PDF, large PDFs, and text docs).
+   */
+  public async analyzePdfBuffer(
+    buffer: Buffer,
+    fileName = "document.pdf",
+    instruction?: string,
+    mimeType = "application/pdf",
+    chatId = "api_pdf"
+  ): Promise<{ success: boolean; fileName: string; analysis: string }> {
+    if (!buffer || buffer.length === 0) {
+      throw new Error("PDF / document buffer is empty.");
+    }
+    const analysis = await visionMemoryService.generateMediaSummary(
+      buffer,
+      mimeType,
+      instruction,
+      fileName,
+      chatId
+    );
+    return {
+      success: Boolean(analysis && !analysis.startsWith("⚠️")),
+      fileName,
+      analysis,
+    };
+  }
+
+  /**
+   * Answers a specific question on a raw PDF Buffer or recently cached chat PDF.
+   */
+  public async queryPdfBuffer(options: {
+    buffer?: Buffer | null;
+    question: string;
+    fileName?: string;
+    mimeType?: string;
+    chatId?: string;
+  }): Promise<{ success: boolean; question: string; answer: string }> {
+    const answer = await visionMemoryService.answerQuestionOnMedia({
+      buffer: options.buffer,
+      mimeType: options.mimeType || "application/pdf",
+      question: options.question,
+      fileName: options.fileName,
+      chatId: options.chatId || "api_pdf",
+    });
+    return {
+      success: Boolean(answer && !answer.startsWith("⚠️")),
+      question: options.question,
+      answer,
+    };
+  }
+
   /**
    * Answers questions based strictly on the provided document text using semantic AI search.
    */
@@ -143,10 +202,9 @@ Return ONLY valid JSON. No markdown code fences.`;
       throw new Error("Document text aur question dono provide karna zaroori hai.");
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
+    const ai = this.getGenAI();
+    if (ai) {
       try {
-        const ai = new GoogleGenAI({ apiKey });
         const prompt = `You are Friday, DK's Document Q&A Copilot.
 Below is the text of a document:
 
@@ -156,8 +214,7 @@ QUESTION: "${q}"
 
 Provide a clear, accurate, and concise answer in Friday's natural Hinglish voice based strictly on the facts in the document. Quote relevant snippets where helpful. If the document does not contain the answer, say "Boss, is document me is baare me koi direct information nahi mili."`;
 
-        const models = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash"];
-        for (const model of models) {
+        for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
           try {
             const resp = await ai.models.generateContent({ model, contents: prompt });
             const reply = resp.text?.trim();

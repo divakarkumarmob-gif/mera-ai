@@ -4192,7 +4192,7 @@ INSTRUCTIONS:
           fileSizeBytes: buffer.length,
           mimeType,
           caption: text,
-          analysisSummary: summaryText.slice(0, 500),
+          analysisSummary: summaryText.slice(0, 4000),
           keyTopics: ["pdf", "document", fileName, senderName],
           timestamp: Date.now(),
           dateStr: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
@@ -4295,6 +4295,60 @@ INSTRUCTIONS:
         TelegramBotService.recordChatTurn(chatId, "Friday (You)", updateReply);
         if (loggedDocId) this.updateBotReplyInLog(loggedDocId, updateReply).catch(() => {});
         return;
+      }
+    }
+
+    // 8.5 Quoted PDF / Photo Text Q&A & Recent Media Follow-up Q&A on Telegram
+    if (repliedMsg && (repliedMsg.document || (repliedMsg.photo && repliedMsg.photo.length > 0))) {
+      try {
+        const quotedDoc = repliedMsg.document;
+        const quotedPhoto = repliedMsg.photo;
+        const fileId = quotedDoc ? quotedDoc.file_id : quotedPhoto[quotedPhoto.length - 1].file_id;
+        const mimeType = quotedDoc ? (quotedDoc.mime_type || "application/pdf") : "image/jpeg";
+        const fileName = quotedDoc?.file_name;
+
+        await this.sendChatAction(chatId, "typing");
+        await this.sendMessage(chatId, `🔍 *Quoted ${quotedDoc ? "PDF / Document" : "Photo"} analyze karke jawab de rahi hoon...* ⚡`);
+        const { buffer: mediaBuf } = await this.downloadFile(fileId);
+        const isGenericSummary =
+          /^(?:summary|summarize|summarise|analysis|analyze|analyse|padho|explain|@summary|\/summary)$/i.test(text.trim());
+        const mediaReply = isGenericSummary
+          ? await visionMemoryService.generateMediaSummary(mediaBuf, mimeType, text, fileName, String(chatId))
+          : await visionMemoryService.answerQuestionOnMedia({
+              buffer: mediaBuf,
+              mimeType,
+              question: text,
+              fileName,
+              chatId: String(chatId),
+            });
+
+        await this.sendHumanLikeMessage(chatId, mediaReply);
+        TelegramBotService.recordChatTurn(chatId, senderName, text);
+        TelegramBotService.recordChatTurn(chatId, "Friday (You)", mediaReply);
+        if (loggedDocId) this.updateBotReplyInLog(loggedDocId, mediaReply).catch(() => {});
+        return;
+      } catch (qMediaErr: any) {
+        console.warn("[TelegramBot] Quoted media text Q&A error:", qMediaErr?.message || qMediaErr);
+      }
+    }
+
+    const recentTgMedia = visionMemoryService.getChatMediaContext(String(chatId));
+    if (recentTgMedia && visionMemoryService.isMediaQuestionIntent(text)) {
+      try {
+        await this.sendChatAction(chatId, "typing");
+        const mediaAns = await visionMemoryService.answerQuestionOnMedia({
+          question: text,
+          chatId: String(chatId),
+        });
+        if (mediaAns && !mediaAns.startsWith("⚠️")) {
+          await this.sendHumanLikeMessage(chatId, mediaAns);
+          TelegramBotService.recordChatTurn(chatId, senderName, text);
+          TelegramBotService.recordChatTurn(chatId, "Friday (You)", mediaAns);
+          if (loggedDocId) this.updateBotReplyInLog(loggedDocId, mediaAns).catch(() => {});
+          return;
+        }
+      } catch (recentErr: any) {
+        console.warn("[TelegramBot] Recent media Q&A error:", recentErr?.message || recentErr);
       }
     }
 

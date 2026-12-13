@@ -1,3 +1,4 @@
+import zlib from "node:zlib";
 import { GoogleGenAI } from "@google/genai";
 import { db } from "./firebaseAdmin";
 import { DEFAULT_GEMINI_MODEL_CHAIN, geminiKeyPoolService } from "./geminiKeyPoolService";
@@ -131,17 +132,226 @@ class VisionMemoryService {
     return null;
   }
 
+  private static readonly MAX_INLINE_PDF_BYTES = 10 * 1024 * 1024;
+
+  private isTextDocumentMime(mimeType: string, fileName?: string): boolean {
+    const lowerMime = (mimeType || "").toLowerCase();
+    const lowerName = (fileName || "").toLowerCase();
+    return (
+      lowerMime.startsWith("text/") ||
+      lowerMime.includes("json") ||
+      lowerMime.includes("csv") ||
+      lowerMime.includes("xml") ||
+      /\.(txt|md|csv|json|log|yaml|yml|xml|html)$/i.test(lowerName)
+    );
+  }
+
+  private normalizeMediaMime(mimeType: string, fileName?: string): {
+    isDoc: boolean;
+    isPdf: boolean;
+    isTextDoc: boolean;
+    isVideo: boolean;
+    isAudio: boolean;
+    normalizedMime: string;
+  } {
+    const lowerMime = (mimeType || "").toLowerCase();
+    const lowerName = (fileName || "").toLowerCase();
+    const isTextDoc = this.isTextDocumentMime(lowerMime, lowerName);
+    const isPdf = lowerMime.includes("pdf") || lowerName.endsWith(".pdf");
+    const isDoc =
+      isPdf ||
+      isTextDoc ||
+      lowerMime.includes("document") ||
+      lowerMime.includes("sheet") ||
+      lowerMime.includes("presentation") ||
+      lowerMime.includes("msword");
+    const isVideo = lowerMime.includes("video");
+    const isAudio = lowerMime.includes("audio") || lowerMime.includes("ogg");
+
+    const normalizedMime = isTextDoc
+      ? "text/plain"
+      : isDoc
+        ? "application/pdf"
+        : isVideo
+          ? "video/mp4"
+          : isAudio
+            ? (lowerMime.includes("ogg") ? "audio/ogg" : "audio/mp3")
+            : (lowerMime.includes("png") ? "image/png" : lowerMime.includes("webp") ? "image/webp" : "image/jpeg");
+
+    return { isDoc, isPdf, isTextDoc, isVideo, isAudio, normalizedMime };
+  }
+
+  /**
+   * Pure-Node fallback extractor for compressed PDF streams (supports ASCII & UTF-16BE text).
+   */
+  public extractBasicPdfText(buffer: Buffer, maxChars = 16000): string {
+    try {
+      const str = buffer.toString("latin1");
+      let pos = 0;
+      const chunks: string[] = [];
+      let totalLen = 0;
+
+      while (totalLen < maxChars) {
+        const s1 = str.indexOf("stream\r\n", pos);
+        const s2 = str.indexOf("stream\n", pos);
+        let idx = -1;
+        let hdrLen = 0;
+        if (s1 !== -1 && (s2 === -1 || s1 < s2)) {
+          idx = s1;
+          hdrLen = 8;
+        } else if (s2 !== -1) {
+          idx = s2;
+          hdrLen = 7;
+        }
+        if (idx === -1) break;
+        const end = str.indexOf("endstream", idx + hdrLen);
+        if (end === -1) break;
+
+        try {
+          const inf = zlib.inflateSync(buffer.subarray(idx + hdrLen, end)).toString("latin1").replace(/\x00/g, "");
+          const texts = [...inf.matchAll(/\(([^)]{1,400})\)/g)]
+            .map((m) => {
+              let s = m[1].replace(/\\([()\\])/g, "$1").trim();
+              // Collapse single-character spaced glyph streams (e.g. "P h y s i c s   O p t i c s")
+              if (/^(?:[A-Za-z0-9.,:;()'"?!-]\s){3,}/.test(s)) {
+                s = s.replace(/\s{2,}/g, "\u0001").replace(/\s/g, "").replace(/\u0001/g, " ");
+              }
+              return s;
+            })
+            .filter((t) => /[a-zA-Z0-9]/.test(t));
+          if (texts.length > 0) {
+            const joined = texts.join(" ");
+            chunks.push(joined);
+            totalLen += joined.length;
+          }
+        } catch {
+          // ignore non-flate or image streams
+        }
+        pos = end + 9;
+      }
+      return chunks.join("\n").slice(0, maxChars).trim();
+    } catch {
+      return "";
+    }
+  }
+
+  private async generateWithMediaPayload(
+    ai: GoogleGenAI,
+    buffer: Buffer,
+    mimeType: string,
+    prompt: string,
+    fileName?: string
+  ): Promise<string | null> {
+    const { isDoc, isTextDoc, normalizedMime } = this.normalizeMediaMime(mimeType, fileName);
+
+    if (isTextDoc) {
+      const textBody = buffer.toString("utf8").slice(0, 48000);
+      const combinedPrompt = `${prompt}\n\nDOCUMENT TEXT (${fileName || "text-file"}):\n"""\n${textBody}\n"""`;
+      for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: [{ role: "user", parts: [{ text: combinedPrompt }] }],
+          });
+          if (response.text?.trim()) return response.text.trim();
+        } catch (err: any) {
+          console.warn(`[VisionMemoryService] Text-doc model ${model} failed: ${err?.message || err}`);
+        }
+      }
+      return null;
+    }
+
+    // Large PDFs (>10 MB) use Gemini Files API upload, avoiding inline base64 size limits
+    if (isDoc && buffer.length > VisionMemoryService.MAX_INLINE_PDF_BYTES) {
+      let uploadedFileName: string | null = null;
+      try {
+        const uploaded = await ai.files.upload({
+          file: new Blob([buffer], { type: normalizedMime }),
+          config: { mimeType: normalizedMime, displayName: fileName || "document.pdf" },
+        });
+        uploadedFileName = uploaded?.name || null;
+        if (uploaded?.uri) {
+          for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
+            try {
+              const response = await ai.models.generateContent({
+                model,
+                contents: [
+                  {
+                    role: "user",
+                    parts: [
+                      { text: prompt },
+                      { fileData: { fileUri: uploaded.uri, mimeType: uploaded.mimeType || normalizedMime } },
+                    ],
+                  },
+                ],
+              });
+              if (response.text?.trim()) return response.text.trim();
+            } catch (err: any) {
+              console.warn(`[VisionMemoryService] Large-PDF model ${model} failed: ${err?.message || err}`);
+            }
+          }
+        }
+      } catch (uploadErr: any) {
+        console.warn(`[VisionMemoryService] Large PDF File API upload failed, trying text fallback: ${uploadErr?.message || uploadErr}`);
+      } finally {
+        if (uploadedFileName) {
+          ai.files.delete({ name: uploadedFileName }).catch(() => {});
+        }
+      }
+
+      const fallbackText = this.extractBasicPdfText(buffer);
+      if (fallbackText) {
+        for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
+          try {
+            const response = await ai.models.generateContent({
+              model,
+              contents: [{ role: "user", parts: [{ text: `${prompt}\n\nEXTRACTED PDF TEXT:\n${fallbackText}` }] }],
+            });
+            if (response.text?.trim()) return response.text.trim();
+          } catch {}
+        }
+      }
+      return null;
+    }
+
+    const base64Data = buffer.toString("base64");
+    for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { text: prompt },
+                { inlineData: { mimeType: normalizedMime, data: base64Data } },
+              ],
+            },
+          ],
+        });
+        if (response.text?.trim()) return response.text.trim();
+      } catch (err: any) {
+        console.warn(`[VisionMemoryService] Model ${model} failed: ${err?.message || err}`);
+      }
+    }
+    return null;
+  }
+
   /**
    * Checks if user text is inquiring about a recent photo, PDF, file, or summary.
    */
   public isMediaQuestionIntent(text: string): boolean {
     const t = text.toLowerCase().trim();
-    if (/\b(group|grup|chat|conversation|history|last\s*\d+|msg|message|messages|bhejo|batao|avengers|script)\b/i.test(t)) {
+    const hasExplicitMediaRef = /\b(photo|image|picture|pic|pdf|doc|document|file|invoice|bill|receipt|poster|notice|screenshot|chart|slide|isme|is\s*pdf|iss\s*pdf|is\s*file|iss\s*file)\b/i.test(t);
+    if (
+      !hasExplicitMediaRef &&
+      /\b(group|grup|chat|conversation|history|last\s*\d+|msg|message|messages|avengers|script)\b/i.test(t)
+    ) {
       return false;
     }
     return (
-      /\b(photo|image|picture|pic|pdf|doc|document|file|invoice|bill|receipt|poster|notice|screenshot|chart|slide)\b/i.test(t) ||
-      /\b(kya\s*likha\s*hai|padh\s*ke\s*batao|isme\s*kya\s*hai|photo\s*me\s*kya|image\s*me\s*kya)\b/i.test(t)
+      hasExplicitMediaRef ||
+      /\b(kya\s*likha\s*hai|padh\s*ke\s*batao|isme\s*kya\s*hai|photo\s*me\s*kya|image\s*me\s*kya|pdf\s*me\s*kya|syllabus|topics\s*batao)\b/i.test(t)
     );
   }
 
@@ -267,43 +477,9 @@ ${caption ? `User caption: "${caption}"` : ""}`;
 
         }
 
-        const normalizedMime = isDoc
-          ? (lowerMime.includes("pdf") ? "application/pdf" : "application/pdf")
-          : isVideo
-            ? "video/mp4"
-            : isAudio
-              ? (lowerMime.includes("ogg") ? "audio/ogg" : "audio/mp3")
-              : (lowerMime.includes("png") ? "image/png" : lowerMime.includes("webp") ? "image/webp" : "image/jpeg");
-
-        const VISION_FALLBACK_MODELS = DEFAULT_GEMINI_MODEL_CHAIN;
-
-        for (const model of VISION_FALLBACK_MODELS) {
-          try {
-            const response = await ai.models.generateContent({
-              model,
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    { text: prompt },
-                    {
-                      inlineData: {
-                        mimeType: normalizedMime,
-                        data: base64Data,
-                      },
-                    },
-                  ],
-                },
-              ],
-            });
-
-            if (response.text && response.text.trim()) {
-              analysis = response.text;
-              break;
-            }
-          } catch (modelErr: any) {
-            console.warn(`[VisionMemoryService] Model ${model} failed: ${modelErr?.message || modelErr}`);
-          }
+        const generated = await this.generateWithMediaPayload(ai, buffer, mimeType, prompt, fileName);
+        if (generated) {
+          analysis = generated;
         }
 
         // Parse routine slots and clean machine tag
@@ -481,25 +657,17 @@ ${caption ? `User caption: "${caption}"` : ""}`;
       return "⚠️ Summary generate nahi ho payi: Gemini API key configured nahi hai.";
     }
 
-    const lowerMime = (mimeType || "").toLowerCase();
-    const isDoc = lowerMime.includes("pdf") || lowerMime.includes("document") || lowerMime.includes("text") || lowerMime.includes("sheet") || lowerMime.includes("msword");
-    const isVideo = lowerMime.includes("video");
-    const isAudio = lowerMime.includes("audio") || lowerMime.includes("ogg");
-
-    const normalizedMime = isDoc
-      ? "application/pdf"
-      : isVideo
-        ? "video/mp4"
-        : isAudio
-          ? "audio/ogg"
-          : (lowerMime.includes("png") ? "image/png" : lowerMime.includes("webp") ? "image/webp" : "image/jpeg");
-
-    const base64Data = buffer.toString("base64");
+    const { isDoc, isVideo, isAudio } = this.normalizeMediaMime(mimeType, fileName);
+    const specificInstr = (userInstruction || "").trim();
+    const hasSpecificQuestion =
+      specificInstr.length > 0 &&
+      !/^(?:summary|summarize|summarise|analysis|analyze|analyse|padho|@summary|\/summary)$/i.test(specificInstr);
 
     const prompt = `You are Friday, DK's (Divakar Kumar) ultra-intelligent AI assistant.
-The user requested an executive summary of this attached ${isDoc ? `document/PDF (${fileName || "file"})` : isVideo ? "video" : isAudio ? "audio" : "photo/image"}.
+The user requested ${hasSpecificQuestion ? "a targeted answer & analysis" : "an executive summary"} of this attached ${isDoc ? `document/PDF (${fileName || "file"})` : isVideo ? "video" : isAudio ? "audio" : "photo/image"}.
 
-USER INSTRUCTION/NOTE: "${userInstruction || "Provide a complete and structured executive summary."}"
+USER INSTRUCTION/NOTE: "${specificInstr || "Provide a complete and structured executive summary."}"
+${hasSpecificQuestion ? `\nPRIORITY: Directly and thoroughly answer the user's exact question/instruction first, citing concrete data, chapters, figures, or answers from the file!` : ""}
 
 CRITICAL INSTRUCTION - TIMETABLE / DAILY SCHEDULE DETECTION:
 Check if this photo, PDF, document, or image contains a daily routine, timetable, study schedule, workout plan, or daily time-slots (e.g. "4:00 AM Jagna / Uthna", "8:00 AM Khana / Breakfast", "10:00 AM Study", "6:00 PM Gym", "10:00 PM Sona", etc.).
@@ -539,60 +707,41 @@ AT THE VERY END (hidden from view), append: [ROUTINE_DATA: [{"title": "School", 
 
 Use WhatsApp markdown (*bold*, _italic_, bullet points). Keep it clean and accurate.`;
 
-    const VISION_FALLBACK_MODELS = DEFAULT_GEMINI_MODEL_CHAIN;
+    const reply = await this.generateWithMediaPayload(ai, buffer, mimeType, prompt, fileName);
+    if (reply) {
+      const { cleanedText, slots } = this.extractRoutineSlots(reply);
+      const finalReply = cleanedText;
 
-    for (const model of VISION_FALLBACK_MODELS) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { text: prompt },
-                {
-                  inlineData: {
-                    mimeType: normalizedMime,
-                    data: base64Data,
-                  },
-                },
-              ],
-            },
-          ],
-        });
-
-        const reply = response.text?.trim();
-        if (reply) {
-          const { cleanedText, slots } = this.extractRoutineSlots(reply);
-          const finalReply = cleanedText;
-
-          // Cache this summary in the chat context
-          const cachedItem: CachedMediaContext = {
-            buffer,
-            mimeType,
-            sender: "User",
-            caption: userInstruction || fileName,
-            fileName,
-            analysis: finalReply,
-            timestamp: Date.now(),
-            shortSummary: finalReply.slice(0, 180),
-            detectedScheduleSlots: slots.length > 0 ? slots : undefined,
-            isScheduleOrTimetable: slots.length > 0,
-            isStatusMedia: false,
-            chatId,
-          };
-          this.latestMedia = cachedItem;
-          if (chatId) {
-            this.latestMediaPerChat.set(chatId, cachedItem);
-            const cleanPhone = chatId.replace(/@.*$/, "").replace(/\D/g, "");
-            if (cleanPhone) {
-              this.latestMediaPerChat.set(cleanPhone, cachedItem);
-            }
-          }
-          return finalReply;
+      // Cache this summary in the chat context
+      const cachedItem: CachedMediaContext = {
+        buffer,
+        mimeType,
+        sender: "User",
+        caption: userInstruction || fileName,
+        fileName,
+        analysis: finalReply,
+        timestamp: Date.now(),
+        shortSummary: finalReply.slice(0, 180),
+        detectedScheduleSlots: slots.length > 0 ? slots : undefined,
+        isScheduleOrTimetable: slots.length > 0,
+        isStatusMedia: false,
+        chatId,
+      };
+      this.latestMedia = cachedItem;
+      if (chatId) {
+        this.latestMediaPerChat.set(chatId, cachedItem);
+        const cleanPhone = chatId.replace(/@.*$/, "").replace(/\D/g, "");
+        if (cleanPhone) {
+          this.latestMediaPerChat.set(cleanPhone, cachedItem);
         }
-      } catch (err: any) {
-        console.warn(`[VisionMemoryService] Summary generation model ${model} failed: ${err?.message || err}`);
+      }
+      return finalReply;
+    }
+
+    if (isDoc) {
+      const rawPdfText = this.extractBasicPdfText(buffer, 1200);
+      if (rawPdfText) {
+        return `📄 *PDF Quick Extract (${fileName || "document.pdf"}):*\n\n${rawPdfText}\n\n_(Note: Full AI deep summary temporarily unavailable; raw text extracted locally.)_`;
       }
     }
 
@@ -629,34 +778,10 @@ Use WhatsApp markdown (*bold*, _italic_, bullet points). Keep it clean and accur
       }
     }
 
-    const lowerMime = (mimeType || "").toLowerCase();
-    const isDoc = lowerMime.includes("pdf") || lowerMime.includes("document") || lowerMime.includes("text") || lowerMime.includes("sheet") || lowerMime.includes("msword");
-    const isVideo = lowerMime.includes("video");
-    const isAudio = lowerMime.includes("audio") || lowerMime.includes("ogg");
+    const { isDoc, isVideo, isAudio } = this.normalizeMediaMime(mimeType, fileName);
 
-    const normalizedMime = isDoc
-      ? "application/pdf"
-      : isVideo
-        ? "video/mp4"
-        : isAudio
-          ? "audio/ogg"
-          : (lowerMime.includes("png") ? "image/png" : lowerMime.includes("webp") ? "image/webp" : "image/jpeg");
-
-    const VISION_FALLBACK_MODELS = [
-          "gemini-3.1-flash-lite",
-          "gemini-3.5-flash-lite",
-          "gemini-3.5-flash",
-          "gemini-3.1-flash-lite",
-          "gemini-3.6-flash",
-          "gemini-3.5-flash",
-          "gemini-3.5-flash",
-          "gemini-3.5-flash-lite",
-          "gemini-3.1-flash-lite",
-        ];
-
-    // Case 1: We have media buffer -> multimodal vision query
+    // Case 1: We have media buffer -> multimodal vision query (supports inline, File API for >10MB PDFs, and text docs)
     if (buffer && buffer.length > 0) {
-      const base64Data = buffer.toString("base64");
       const prompt = `You are Friday, DK's (Divakar Kumar) ultra-intelligent AI assistant.
 The user is asking a specific question about this attached ${isDoc ? `document/PDF (${fileName || "file"})` : isVideo ? "video" : isAudio ? "audio" : "photo/image"}.
 
@@ -672,41 +797,17 @@ INSTRUCTIONS:
 5. Format with WhatsApp markdown (*bold*, bullet points, emojis).
 6. If the requested information is not mentioned in this media, clearly state what information IS visible instead of making things up.`;
 
-      for (const model of VISION_FALLBACK_MODELS) {
-        try {
-          const response = await ai.models.generateContent({
-            model,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  { text: prompt },
-                  {
-                    inlineData: {
-                      mimeType: normalizedMime,
-                      data: base64Data,
-                    },
-                  },
-                ],
-              },
-            ],
-          });
-
-          const reply = response.text?.trim();
-          if (reply) {
-            const { cleanedText, slots } = this.extractRoutineSlots(reply);
-            if (slots.length > 0) {
-              const existing = this.getChatMediaContext(chatId);
-              if (existing) {
-                existing.detectedScheduleSlots = slots;
-                existing.isScheduleOrTimetable = true;
-              }
-            }
-            return cleanedText;
+      const reply = await this.generateWithMediaPayload(ai, buffer, mimeType, prompt, fileName);
+      if (reply) {
+        const { cleanedText, slots } = this.extractRoutineSlots(reply);
+        if (slots.length > 0) {
+          const existing = this.getChatMediaContext(chatId);
+          if (existing) {
+            existing.detectedScheduleSlots = slots;
+            existing.isScheduleOrTimetable = true;
           }
-        } catch (err: any) {
-          console.warn(`[VisionMemoryService] Media Q&A model ${model} failed: ${err?.message || err}`);
         }
+        return cleanedText;
       }
     }
 

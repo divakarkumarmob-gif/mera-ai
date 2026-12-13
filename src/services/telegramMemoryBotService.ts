@@ -231,10 +231,23 @@ class TelegramMemoryBotService {
     }
   }
 
+  private async downloadTelegramFile(fileId: string): Promise<Buffer> {
+    const fileInfo = await this.callApi("getFile", { file_id: fileId });
+    if (!fileInfo?.file_path) {
+      throw new Error("Telegram getFile returned no file_path");
+    }
+    const fileUrl = `https://api.telegram.org/file/bot${this.memoryBotToken}/${fileInfo.file_path}`;
+    const res = await fetch(fileUrl, { signal: AbortSignal.timeout(120_000) });
+    if (!res.ok) {
+      throw new Error(`Telegram file download failed: HTTP ${res.status}`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   private async handleIncomingMessage(msg: any): Promise<void> {
     const chatId = msg.chat?.id;
-    const text = String(msg.text || "").trim();
-    if (!chatId || !text) return;
+    const text = String(msg.text || msg.caption || "").trim();
+    if (!chatId) return;
 
     if (!this.isAuthorized(chatId, msg.from)) {
       await this.safeSendMessage(
@@ -246,6 +259,62 @@ class TelegramMemoryBotService {
 
     this.bossChatId = chatId;
     const firstName = msg.from?.first_name || "Boss";
+
+    // Handle PDF / Document uploads & quoted document Q&A in Memory Bot
+    if (msg.document) {
+      try {
+        await this.safeSendMessage(chatId, `📄 *Document / PDF (${msg.document.file_name || "file"}) analyze ho raha hai...* ⚡`);
+        const { visionMemoryService } = await import("./visionMemoryService");
+        const buffer = await this.downloadTelegramFile(msg.document.file_id);
+        const summaryText = await visionMemoryService.generateMediaSummary(
+          buffer,
+          msg.document.mime_type || "application/pdf",
+          text || undefined,
+          msg.document.file_name || "document.pdf",
+          String(chatId)
+        );
+        await this.safeSendMessage(chatId, summaryText);
+      } catch (docErr: any) {
+        await this.safeSendMessage(chatId, `❌ PDF analyze karne me error: ${docErr?.message || docErr}`);
+      }
+      return;
+    }
+
+    if (!text) return;
+
+    if (msg.reply_to_message?.document) {
+      try {
+        const qDoc = msg.reply_to_message.document;
+        const { visionMemoryService } = await import("./visionMemoryService");
+        const buffer = await this.downloadTelegramFile(qDoc.file_id);
+        const ans = await visionMemoryService.answerQuestionOnMedia({
+          buffer,
+          mimeType: qDoc.mime_type || "application/pdf",
+          question: text,
+          fileName: qDoc.file_name,
+          chatId: String(chatId),
+        });
+        await this.safeSendMessage(chatId, ans);
+        return;
+      } catch (qErr: any) {
+        await this.safeSendMessage(chatId, `❌ Quoted PDF Q&A error: ${qErr?.message || qErr}`);
+        return;
+      }
+    }
+
+    const { visionMemoryService } = await import("./visionMemoryService");
+    const recentCached = visionMemoryService.getChatMediaContext(String(chatId));
+    if (recentCached && visionMemoryService.isMediaQuestionIntent(text)) {
+      const ans = await visionMemoryService.answerQuestionOnMedia({
+        question: text,
+        chatId: String(chatId),
+      });
+      if (ans && !ans.startsWith("⚠️")) {
+        await this.safeSendMessage(chatId, ans);
+        return;
+      }
+    }
+
     TelegramMemoryBotService.recordTurn(firstName, text);
 
     // ── Command: /start or /help ───────────────────────────────────────────

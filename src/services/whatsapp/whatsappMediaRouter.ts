@@ -48,7 +48,8 @@ export class WhatsAppMediaRouter {
 
     if (!contextInfo || !contextInfo.quotedMessage) return null;
 
-    const q = contextInfo.quotedMessage;
+    const rawQ = contextInfo.quotedMessage;
+    const q = rawQ.documentWithCaptionMessage?.message || rawQ.viewOnceMessage?.message || rawQ.viewOnceMessageV2?.message || rawQ;
     let text = "";
     let mediaType: QuotedMessageContext["mediaType"] = "text";
 

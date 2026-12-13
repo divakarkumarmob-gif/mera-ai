@@ -5,6 +5,7 @@ import { voicePersonaService } from "../services/voicePersonaService";
 import { toolsEngine } from "../services/toolsEngine";
 import { publicApisService } from "../services/publicApisService";
 import { geminiKeyPoolService } from "../services/geminiKeyPoolService";
+import { documentCopilotService } from "../services/documentCopilotService";
 
 export function createMultimediaRouter(): Router {
   const router = Router();
@@ -512,6 +513,62 @@ export function createMultimediaRouter(): Router {
         error: err?.message || "Failed to generate content with selected model",
         durationMs: Date.now() - startTime,
       });
+    }
+  });
+
+  // ── PDF & Document Deep Analysis Endpoints (Web App / Voice / External) ──
+  const MAX_PDF_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+  router.post("/api/pdf/analyze", async (req, res) => {
+    try {
+      const { base64, fileName, mimeType, instruction, chatId } = req.body || {};
+      if (typeof base64 !== "string" || !base64.trim()) {
+        return res.status(400).json({ ok: false, error: "base64 PDF payload is required." });
+      }
+      const cleanB64 = base64.replace(/^data:[^;]+;base64,/i, "").trim();
+      const buffer = Buffer.from(cleanB64, "base64");
+      if (buffer.length === 0 || buffer.length > MAX_PDF_UPLOAD_BYTES) {
+        return res.status(400).json({ ok: false, error: "PDF size must be between 1 byte and 25 MB." });
+      }
+      const safeName = String(fileName || "document.pdf").replace(/[^\w.\- ()[\]]+/g, "_").slice(0, 120);
+      const result = await documentCopilotService.analyzePdfBuffer(
+        buffer,
+        safeName,
+        typeof instruction === "string" ? instruction.slice(0, 1000) : undefined,
+        typeof mimeType === "string" ? mimeType : "application/pdf",
+        typeof chatId === "string" && chatId.trim() ? chatId.trim() : "api_pdf"
+      );
+      return res.json({ ok: result.success, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "pdf_analyze_failed" });
+    }
+  });
+
+  router.post("/api/pdf/ask", async (req, res) => {
+    try {
+      const { base64, fileName, mimeType, question, chatId } = req.body || {};
+      if (typeof question !== "string" || !question.trim()) {
+        return res.status(400).json({ ok: false, error: "question is required." });
+      }
+      let buffer: Buffer | undefined;
+      if (typeof base64 === "string" && base64.trim()) {
+        const cleanB64 = base64.replace(/^data:[^;]+;base64,/i, "").trim();
+        buffer = Buffer.from(cleanB64, "base64");
+        if (buffer.length > MAX_PDF_UPLOAD_BYTES) {
+          return res.status(400).json({ ok: false, error: "PDF size exceeds 25 MB limit." });
+        }
+      }
+      const safeName = fileName ? String(fileName).replace(/[^\w.\- ()[\]]+/g, "_").slice(0, 120) : undefined;
+      const result = await documentCopilotService.queryPdfBuffer({
+        buffer,
+        question: question.trim().slice(0, 1000),
+        fileName: safeName,
+        mimeType: typeof mimeType === "string" ? mimeType : "application/pdf",
+        chatId: typeof chatId === "string" && chatId.trim() ? chatId.trim() : "api_pdf",
+      });
+      return res.json({ ok: result.success, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "pdf_ask_failed" });
     }
   });
 
