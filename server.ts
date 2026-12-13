@@ -28,6 +28,7 @@ import { codeAgentService } from "./src/services/codeAgentService";
 import { saveMessage } from "./src/services/historyService";
 import { voiceBiometricsService } from "./src/services/voiceBiometricsService";
 import { telegramBotService } from "./src/services/telegramBotService";
+import { instagramBotService } from "./src/services/instagramBotService";
 import { backgroundTasksService } from "./src/services/backgroundTasksService";
 import { appSecurityService } from "./src/services/appSecurityService";
 import { telegramSecurityBotService } from "./src/services/telegramSecurityBotService";
@@ -68,7 +69,14 @@ liveCircadianSessionService.setAiClient(ai);
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
-  app.use(express.json({ limit: "10mb" }));
+  app.use(
+    express.json({
+      limit: "10mb",
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf;
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
   // ── Explicit CORS for Capacitor APK (capacitor://localhost origin) ─────────
@@ -297,6 +305,14 @@ async function startServer() {
   telegramBotService.setMessageCallback((msg) => {
     const payload = JSON.stringify({
       type: "telegram_incoming", sender: msg.sender, time: msg.time, chatId: msg.chatId, });
+    for (const client of connectedClients) {
+      if (client.readyState === client.OPEN) client.send(payload);
+    }
+  });
+
+  instagramBotService.setMessageCallback((msg) => {
+    const payload = JSON.stringify({
+      type: "instagram_incoming", sender: msg.sender, msgContent: msg.text, time: msg.time, igid: msg.igid, });
     for (const client of connectedClients) {
       if (client.readyState === client.OPEN) client.send(payload);
     }

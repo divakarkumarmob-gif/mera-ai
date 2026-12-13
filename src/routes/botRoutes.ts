@@ -187,31 +187,67 @@ export function createBotRouter(context?: BotRoutesContext): Router {
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  // INSTAGRAM BOT ENDPOINTS
+  // INSTAGRAM OFFICIAL MESSAGING API & WEBHOOK ENDPOINTS
   // ══════════════════════════════════════════════════════════════════════════
+
+  // Meta Webhook Verification Challenge (GET)
+  router.get("/api/instagram/webhook", (req, res) => {
+    const mode = typeof req.query["hub.mode"] === "string" ? req.query["hub.mode"] : undefined;
+    const token = typeof req.query["hub.verify_token"] === "string" ? req.query["hub.verify_token"] : undefined;
+    const challenge = typeof req.query["hub.challenge"] === "string" ? req.query["hub.challenge"] : undefined;
+
+    const result = instagramBotService.verifyWebhookSubscription(mode, token, challenge);
+    if (result.verified && result.challenge) {
+      console.log("[InstagramWebhook] ✅ Meta webhook subscription verified.");
+      return res.status(200).type("text/plain").send(result.challenge);
+    }
+
+    console.warn(`[InstagramWebhook] ❌ Verification failed: ${result.reason || "forbidden"}`);
+    return res.status(403).json({ ok: false, error: "WEBHOOK_VERIFICATION_FAILED", message: result.reason });
+  });
+
+  // Meta Official Messaging Webhook Receiver (POST)
+  router.post("/api/instagram/webhook", (req: any, res) => {
+    const signature = req.headers["x-hub-signature-256"] as string | undefined;
+    const rawBody: Buffer | string = req.rawBody || JSON.stringify(req.body || {});
+
+    if (!instagramBotService.verifyWebhookSignature(rawBody, signature)) {
+      console.warn("[InstagramWebhook] ❌ Invalid or missing X-Hub-Signature-256 header.");
+      return res.status(403).json({ ok: false, error: "INVALID_WEBHOOK_SIGNATURE" });
+    }
+
+    // Respond 200 immediately as required by Meta Webhooks, process DMs asynchronously
+    res.status(200).type("text/plain").send("EVENT_RECEIVED");
+
+    instagramBotService.handleWebhookPayload(req.body).catch((err) => {
+      console.error("[InstagramWebhook] Async payload processing error:", err?.message || err);
+    });
+  });
 
   router.get("/api/instagram/status", (_req, res) => {
     res.json({ ok: true, ...instagramBotService.getStatus() });
   });
 
-  router.post("/api/instagram/login", async (req, res) => {
-    const { username, password, verificationCode, sessionId } = req.body || {};
-    if (sessionId) {
-      const result = await instagramBotService.loginWithSessionId(sessionId, username);
-      return res.json({ ok: result.success, ...result });
-    }
-    if (!username) return res.status(400).json({ ok: false, message: "Username, Email, or Session ID required." });
-    const result = await instagramBotService.login(username, password, verificationCode);
+  router.post("/api/instagram/config", async (req, res) => {
+    const { accessToken, accountId, appSecret, verifyToken, graphApiVersion, graphBaseUrl } = req.body || {};
+    const result = await instagramBotService.configureOfficialCredentials({
+      accessToken,
+      accountId,
+      appSecret,
+      verifyToken,
+      graphApiVersion,
+      graphBaseUrl,
+    });
+    res.status(result.success ? 200 : 400).json({ ok: result.success, ...result });
+  });
+
+  router.post("/api/instagram/disconnect", async (_req, res) => {
+    const result = await instagramBotService.disconnect();
     res.json({ ok: result.success, ...result });
   });
 
   router.post("/api/instagram/logout", async (_req, res) => {
     const result = await instagramBotService.logout();
-    res.json({ ok: result.success, ...result });
-  });
-
-  router.post("/api/instagram/purge-sessions", async (_req, res) => {
-    const result = await instagramBotService.purgeAllSessions();
     res.json({ ok: result.success, ...result });
   });
 

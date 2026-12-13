@@ -265,8 +265,11 @@ class ServerFirewallService {
       recentRequests.push(now);
       this.burstTracker.set(ip, recentRequests);
 
-      // If more than 18 requests in 5 seconds without auth
-      if (recentRequests.length > this.MAX_BURST_REQUESTS && reqPath.startsWith("/api/")) {
+      const isWebhookPath =
+        reqPath.startsWith("/api/instagram/webhook") || reqPath.startsWith("/api/telegram/webhook");
+
+      // If more than 18 requests in 5 seconds without auth (exempt signed webhooks)
+      if (!isWebhookPath && recentRequests.length > this.MAX_BURST_REQUESTS && reqPath.startsWith("/api/")) {
         const authHeader = (req.headers["x-app-key-token"] as string) || (req.headers["authorization"] as string);
         if (!authHeader || !appSecurityService.verifySessionToken(authHeader)) {
           this.scrapersBlocked++;
@@ -335,7 +338,7 @@ class ServerFirewallService {
 
       // ── Layer 5: Automated Scraper & Wrapper Script Blacklist ──────────────
       // Block unauthenticated headless browsers and generic request libraries from scraping API
-      if (reqPath.startsWith("/api/") && !reqPath.startsWith("/api/telegram/webhook")) {
+      if (reqPath.startsWith("/api/") && !isWebhookPath) {
         for (const scraperRegex of ServerFirewallService.SCRAPER_USER_AGENTS) {
           if (scraperRegex.test(userAgent)) {
             const authHeader = (req.headers["x-app-key-token"] as string) || (req.headers["authorization"] as string);
@@ -356,6 +359,10 @@ class ServerFirewallService {
       }
 
       // ── Layer 6: Deep Packet Inspection on Query Params & Body ─────────────
+      // Skip DPI on signed Meta/Telegram webhook payloads so user DMs containing code snippets aren't rejected.
+      if (isWebhookPath) {
+        return next();
+      }
       const queryThreat = this.inspectPayload(req.query, "query");
       const bodyThreat = req.body ? this.inspectPayload(req.body, "body") : null;
       const threat = queryThreat || bodyThreat;
