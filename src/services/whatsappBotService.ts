@@ -3491,9 +3491,9 @@ class WhatsAppBotService {
     try {
       switch (action) {
         case "make_phone_call": {
-          const { exotelService } = await import("./exotelService");
+          const { vobizService } = await import("./vobizService");
           const { contactsService } = await import("./contactsService");
-          const config = exotelService.getConfig();
+          const config = vobizService.getConfig();
           const bossNumber = config.bossNotificationNumber || process.env.BOSS_WHATSAPP_NUMBER || "919315570187";
 
           let targetNumber = bossNumber;
@@ -3516,14 +3516,14 @@ class WhatsAppBotService {
             }
           }
 
-          const callRes = await exotelService.makeOutboundCall({
+          const callRes = await vobizService.makeOutboundCall({
             to: targetNumber,
             customMessage: parameters.reason || "WhatsApp se call request"
           });
 
           const replyText = callRes.success 
-            ? `📞 *Ji Boss! Main abhi ${displayName} (+${targetNumber}) par Exotel Telephony se call laga rahi hoon... Phone uthaiye!* ⚡`
-            : `⚠️ *Call connect nahi ho paayi:* ${callRes.message}\n_Kripya Exotel settings me API keys aur Virtual number check karein._`;
+            ? `📞 *Ji Boss! Main abhi ${displayName} (+${targetNumber}) par Vobiz Telephony se call laga rahi hoon... Phone uthaiye!* ⚡`
+            : `⚠️ *Call connect nahi ho paayi:* ${callRes.message}\n_Kripya Vobiz settings me Auth ID, Auth Token aur Virtual number check karein._`;
 
           await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
           return { handled: true, replyText };

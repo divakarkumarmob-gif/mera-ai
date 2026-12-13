@@ -30,7 +30,7 @@ export interface IntentContext {
 const INTENT_FUNCTION_DECLARATIONS = [
   {
     name: "make_phone_call",
-    description: "Trigger a real cellular phone call via Exotel to any number. Use when user explicitly wants to CALL someone (not message). Examples: 'call me', 'mujhe call karo', 'phone lagao', 'call 9876543210', 'call boss', 'ring me up'.",
+    description: "Trigger a real cellular phone call via Vobiz to any number. Use when user explicitly wants to CALL someone (not message). Examples: 'call me', 'mujhe call karo', 'phone lagao', 'call 9876543210', 'call boss', 'ring me up'.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -667,7 +667,7 @@ ${dstState ? `\n[DIALOGUE STATE TRACKING - ACTIVE FOCUS]:\n${dstState}\n` : ""}
 ${context.recentMessages && context.recentMessages.length > 0 ? `\n[RECENT CHAT TURNS]:\n${context.recentMessages.map(m => `• ${m}`).join("\n")}\n` : ""}
 
 CRITICAL RULES:
-1. **CALL vs MESSAGE**: "call me", "mujhe call karo", "phone lagao" → make_phone_call (real cellular call via Exotel)
+1. **CALL vs MESSAGE**: "call me", "mujhe call karo", "phone lagao" → make_phone_call (real cellular call via Vobiz)
    "message me", "msg karo", "bhej do", "whatsapp par bolo" → send_whatsapp_message
    
 2. **CO-REFERENCE & PRONOUN RESOLUTION ("isko", "usko", "ye", "wo", "ise", "it", "this")**:

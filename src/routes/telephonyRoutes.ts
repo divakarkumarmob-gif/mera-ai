@@ -1,7 +1,13 @@
 import { Router } from "express";
-import { exotelService } from "../services/exotelService";
+import { vobizService } from "../services/vobizService";
 import { whatsappFeatureEngine } from "../services/whatsappFeatureEngine";
 import { fast2SmsService } from "../services/fast2SmsService";
+
+function resolveRequestBaseUrl(req: any): string {
+  const host = req.get("host") || "localhost:3000";
+  const protocol = req.protocol === "https" || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+  return `${protocol}://${host}`;
+}
 
 export function createTelephonyRouter(): Router {
   const router = Router();
@@ -31,16 +37,22 @@ export function createTelephonyRouter(): Router {
   // ── Post-Call Summary WhatsApp Delivery Endpoint ───────────────────────────
   router.post("/api/call/end-summary", async (req, res) => {
     try {
-      const { callId, callerName, durationSeconds, transcript } = req.body || {};
+      const { callId, callerName, durationSeconds, durationSecs, transcript } = req.body || {};
       if (!callId) {
         return res.status(400).json({ ok: false, error: "callId is required" });
       }
-      const success = await (whatsappFeatureEngine as any).handleCallSummaryDelivery?.({
-        callId,
-        callerName,
-        durationSeconds: Number(durationSeconds) || 0,
-        transcript: Array.isArray(transcript) ? transcript : [],
-      }) ?? true;
+      const normalizedDuration = Number(durationSecs ?? durationSeconds) || 0;
+      const normalizedTranscript = Array.isArray(transcript)
+        ? transcript.join("\n")
+        : typeof transcript === "string"
+        ? transcript
+        : "";
+      const success = await whatsappFeatureEngine.handleCallEndedSummary(
+        String(callId),
+        String(callerName || "Boss DK"),
+        normalizedDuration,
+        normalizedTranscript
+      );
       res.json({ ok: success });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
@@ -62,81 +74,123 @@ export function createTelephonyRouter(): Router {
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  // EXOTEL INDIAN CLOUD TELEPHONY (+91 VIRTUAL NUMBER) WEBHOOKS & REST APIS
+  // VOBIZ INDIAN CLOUD TELEPHONY (+91 VIRTUAL NUMBER & CALL DIVERT ASSISTANT)
   // ══════════════════════════════════════════════════════════════════════════
 
-  // 1. Inbound Call Webhook (Exotel Passthru Applet Entrypoint)
-  router.all(["/api/exotel/incoming-call", "/api/exotel/passthru"], async (req, res) => {
-    const traceId = `trace_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  // 1. Inbound / Conditionally-Forwarded / Outbound Answer URL Webhook
+  router.all(["/api/vobiz/incoming-call", "/api/vobiz/answer"], async (req, res) => {
+    const traceId = `vobiz_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const clientIp = (req.headers["x-forwarded-for"] as string) || req.socket.remoteAddress || "Unknown";
-    console.log(`[ExotelDiagnostic:${traceId}] 📥 INCOMING_CALL Webhook Hit: Method=${req.method} IP=${clientIp}`);
+    console.log(`[Vobiz:${traceId}] Answer URL hit: Method=${req.method} IP=${clientIp}`);
 
     try {
-      const callSid = String(req.query.CallSid || req.body.CallSid || `call_${Date.now()}`);
-      const from = String(req.query.From || req.body.From || req.query.CallFrom || req.body.CallFrom || "Unknown");
-      const to = String(req.query.To || req.body.To || req.query.CallTo || req.body.CallTo || "Friday");
-      const host = req.get("host") || "localhost:3000";
-      const protocol = req.protocol === "https" || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
-      const baseUrl = `${protocol}://${host}`;
+      const callUuid = String(
+        req.body?.CallUUID || req.query?.CallUUID || req.body?.call_uuid || req.query?.call_uuid || `call_${Date.now()}`
+      );
+      const from = String(req.body?.From || req.query?.From || req.body?.from || req.query?.from || "Unknown");
+      const to = String(req.body?.To || req.query?.To || req.body?.to || req.query?.to || "Friday");
+      const direction = String(req.query?.direction || req.body?.Direction || req.query?.Direction || "");
+      const forwardedFrom = String(
+        req.body?.ForwardedFrom || req.query?.ForwardedFrom || req.body?.Diversion || req.query?.Diversion || ""
+      );
+      const sessionRef = String(req.query?.sessionRef || "");
+      const baseUrl = resolveRequestBaseUrl(req);
 
-      const { exml } = await exotelService.handleIncomingCall({ callSid, from, to, baseUrl });
-      res.set("Content-Type", "text/xml; charset=utf-8");
-      res.status(200).send(exml);
+      const { xml } = await vobizService.handleIncomingCall({
+        callUuid,
+        from,
+        to,
+        direction,
+        forwardedFrom: forwardedFrom || undefined,
+        sessionRef: sessionRef || undefined,
+        baseUrl,
+      });
+
+      res.set("Content-Type", "application/xml; charset=utf-8");
+      res.status(200).send(xml);
     } catch (e: any) {
-      console.error(`[ExotelDiagnostic:${traceId}] ❌ Incoming call webhook error:`, e);
-      res.set("Content-Type", "text/xml; charset=utf-8");
-      res.status(200).send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="female">नमस्ते! मैं Friday हूँ, कुछ ही समय में आपसे संपर्क करूँगी।</Say><Hangup/></Response>`);
+      console.error(`[Vobiz:${traceId}] Answer webhook error:`, e);
+      res.set("Content-Type", "application/xml; charset=utf-8");
+      res.status(200).send(
+        `<?xml version="1.0" encoding="UTF-8"?><Response><Speak voice="WOMAN" language="hi-IN">नमस्ते! मैं Friday हूँ, अभी आपकी बात नोट कर रही हूँ।</Speak><Hangup/></Response>`
+      );
     }
   });
 
-  // 2. Process Caller's Voice Speech (Multi-Turn Voice Dialogue Loop)
-  router.all("/api/exotel/process-speech", async (req, res) => {
-    const traceId = `trace_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  // 2. Process Caller's Speech (<Gather> Speech/Digits OR <Record> Fallback)
+  router.all("/api/vobiz/process-speech", async (req, res) => {
+    const traceId = `vobiz_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     try {
-      const callSid = String(req.query.callSid || req.query.CallSid || req.body.CallSid || "");
-      const recordingUrl = String(req.query.RecordingUrl || req.body.RecordingUrl || req.body.RecordingURL || req.query.RecordingURL || "");
-      const digits = String(req.query.Digits || req.body.Digits || "");
-      const host = req.get("host") || "localhost:3000";
-      const protocol = req.protocol === "https" || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
-      const baseUrl = `${protocol}://${host}`;
+      const callUuid = String(
+        req.query?.callUuid || req.body?.CallUUID || req.query?.CallUUID || req.body?.call_uuid || ""
+      );
+      const speech = String(
+        req.body?.Speech || req.query?.Speech || req.body?.SpeechResult || req.query?.SpeechResult || ""
+      );
+      const digits = String(req.body?.Digits || req.query?.Digits || "");
+      const recordingUrl = String(
+        req.body?.RecordFile ||
+          req.body?.RecordUrl ||
+          req.body?.RecordingUrl ||
+          req.query?.RecordFile ||
+          req.query?.RecordUrl ||
+          req.query?.RecordingUrl ||
+          ""
+      );
+      const baseUrl = resolveRequestBaseUrl(req);
 
-      const { exml } = await exotelService.handleSpeechInput({ callSid, recordingUrl, digits, baseUrl });
-      res.set("Content-Type", "text/xml; charset=utf-8");
-      res.status(200).send(exml);
+      const { xml } = await vobizService.handleSpeechInput({
+        callUuid,
+        speech,
+        digits,
+        recordingUrl,
+        baseUrl,
+      });
+
+      res.set("Content-Type", "application/xml; charset=utf-8");
+      res.status(200).send(xml);
     } catch (e: any) {
-      console.error(`[ExotelDiagnostic:${traceId}] ❌ Process speech webhook error:`, e);
-      res.set("Content-Type", "text/xml; charset=utf-8");
-      res.status(200).send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="female">धन्यवाद, मैंने आपकी बात नोट कर ली है।</Say><Hangup/></Response>`);
+      console.error(`[Vobiz:${traceId}] Process speech error:`, e);
+      res.set("Content-Type", "application/xml; charset=utf-8");
+      res.status(200).send(
+        `<?xml version="1.0" encoding="UTF-8"?><Response><Speak voice="WOMAN" language="hi-IN">धन्यवाद, मैंने आपका संदेश नोट कर लिया है।</Speak><Hangup/></Response>`
+      );
     }
   });
 
-  // 3. Status Callback (Call Ended, Duration, and Recording Delivered)
-  router.all("/api/exotel/call-status", async (req, res) => {
-    const traceId = `trace_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  // 3. Hangup / Status Callback (Call Ended, Duration, HangupCause, Recording)
+  router.all("/api/vobiz/call-status", async (req, res) => {
+    const traceId = `vobiz_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     try {
-      const callSid = String(req.query.CallSid || req.body.CallSid || "");
-      const status = String(req.query.Status || req.body.Status || req.query.CallStatus || req.body.CallStatus || "completed");
-      const duration = req.query.Duration || req.body.Duration || (req.query.Legs as any)?.[0]?.Duration || 0;
-      const recordingUrl = String(req.query.RecordingUrl || req.body.RecordingUrl || "");
+      const callUuid = String(req.body?.CallUUID || req.query?.CallUUID || req.body?.call_uuid || "");
+      const status = String(req.body?.CallStatus || req.query?.CallStatus || req.body?.Status || "completed");
+      const duration = req.body?.Duration || req.query?.Duration || req.body?.BillDuration || 0;
+      const recordingUrl = String(req.body?.RecordFile || req.body?.RecordUrl || req.body?.RecordingUrl || "");
+      const hangupCause = String(req.body?.HangupCause || req.query?.HangupCause || "");
+      const from = String(req.body?.From || req.query?.From || "");
+      const to = String(req.body?.To || req.query?.To || "");
 
-      const session = await exotelService.handleCallStatus({
-        callSid,
+      const session = await vobizService.handleCallStatus({
+        callUuid,
         status,
         duration: Number(duration),
         recordingUrl: recordingUrl || undefined,
+        hangupCause: hangupCause || undefined,
+        from: from || undefined,
+        to: to || undefined,
       });
 
       res.json({ ok: true, session });
     } catch (e: any) {
-      console.error(`[ExotelDiagnostic:${traceId}] ❌ Call status callback error:`, e);
+      console.error(`[Vobiz:${traceId}] Call status callback error:`, e);
       res.status(500).json({ ok: false, error: e?.message });
     }
   });
 
-  // 4. Serve Dynamic Friday Voice MP3 Audio to Exotel
-  router.all("/api/exotel/audio/:audioId", (req, res) => {
+  // 4. Serve Dynamic Friday Voice Audio to Vobiz <Play>
+  router.all("/api/vobiz/audio/:audioId", (req, res) => {
     const audioId = req.params.audioId;
-    const audio = exotelService.getAudio(audioId);
+    const audio = vobizService.getAudio(audioId);
     if (!audio) {
       return res.status(404).send("Audio expired or not found");
     }
@@ -149,7 +203,7 @@ export function createTelephonyRouter(): Router {
       "Accept-Ranges": "bytes",
       "Cache-Control": "public, max-age=1800",
       "Content-Disposition": "inline",
-      "Connection": "keep-alive",
+      Connection: "keep-alive",
     });
 
     if (req.method === "HEAD") {
@@ -176,33 +230,41 @@ export function createTelephonyRouter(): Router {
     return res.status(200).end(audio.buffer);
   });
 
-  // 5. Exotel Config Management
-  router.get("/api/exotel/config", (_req, res) => {
-    res.json({ ok: true, config: exotelService.getConfig() });
+  // 5. Vobiz Config & Conditional Call Forwarding MMI Codes (Protected by App Key)
+  router.get("/api/vobiz/config", (_req, res) => {
+    const config = vobizService.getPublicConfig();
+    res.json({
+      ok: true,
+      config,
+      forwardingCodes: vobizService.getCallForwardingCodes(config.virtualNumber),
+    });
   });
 
-  router.post("/api/exotel/config", (req, res) => {
+  router.post("/api/vobiz/config", (req, res) => {
     try {
-      const result = exotelService.saveConfig(req.body || {});
-      res.json({ ok: true, ...result });
+      const result = vobizService.saveConfig(req.body || {});
+      res.json({
+        ok: true,
+        ...result,
+        forwardingCodes: vobizService.getCallForwardingCodes(result.config.virtualNumber),
+      });
     } catch (e: any) {
       res.status(500).json({ ok: false, error: e?.message });
     }
   });
 
-  // 6. Outbound Phone Call Trigger
-  router.post("/api/exotel/make-call", async (req, res) => {
+  // 6. Outbound Phone Call Trigger via Vobiz REST API (Protected by App Key)
+  router.post("/api/vobiz/make-call", async (req, res) => {
     try {
       const { to, customMessage } = req.body || {};
       if (!to) {
         return res.status(400).json({ ok: false, error: "Phone number 'to' is required" });
       }
-      const host = req.get("host") || "localhost:3000";
-      const protocol = req.protocol === "https" || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
-      const result = await exotelService.makeOutboundCall({
+      const baseUrl = resolveRequestBaseUrl(req);
+      const result = await vobizService.makeOutboundCall({
         to: String(to),
         customMessage: customMessage ? String(customMessage) : undefined,
-        baseUrl: `${protocol}://${host}`,
+        baseUrl,
       });
       res.json(result);
     } catch (e: any) {
@@ -210,14 +272,14 @@ export function createTelephonyRouter(): Router {
     }
   });
 
-  // 7. Call Logs Management
-  router.get("/api/exotel/call-logs", (req, res) => {
+  // 7. Call Logs Management (Protected by App Key)
+  router.get("/api/vobiz/call-logs", (req, res) => {
     const limit = Number(req.query.limit) || 50;
-    res.json({ ok: true, logs: exotelService.getCallLogs(limit) });
+    res.json({ ok: true, logs: vobizService.getCallLogs(limit) });
   });
 
-  router.post("/api/exotel/call-logs/clear", (_req, res) => {
-    res.json({ ok: exotelService.clearCallLogs() });
+  router.post("/api/vobiz/call-logs/clear", (_req, res) => {
+    res.json({ ok: vobizService.clearCallLogs() });
   });
 
   return router;

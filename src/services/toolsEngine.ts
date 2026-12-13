@@ -895,20 +895,20 @@ class ToolsEngine {
   }
 
   /**
-   * 📞 Trigger Real Outbound Phone Call via Exotel Indian Cloud Telephony
+   * 📞 Trigger Real Outbound Phone Call via Vobiz Indian Cloud Telephony
    */
   public async makePhoneCall(phoneNumber: string, customMessage?: string) {
-    const { exotelService } = await import("./exotelService");
-    const result = await exotelService.makeOutboundCall({
+    const { vobizService } = await import("./vobizService");
+    const result = await vobizService.makeOutboundCall({
       to: phoneNumber,
       customMessage,
     });
     return {
       success: result.success,
       phoneNumber,
-      callSid: result.callSid,
+      callUuid: result.callUuid,
       message: result.success
-        ? `Boss, maine ${phoneNumber} par call laga di hai (CallSid: ${result.callSid}).`
+        ? `Boss, maine ${phoneNumber} par Vobiz se call laga di hai (CallUUID: ${result.callUuid}).`
         : `Call lagane me dikkat aayi: ${result.message}`,
     };
   }
@@ -917,8 +917,8 @@ class ToolsEngine {
    * 📋 Get Recent Telephony Call Logs & Summaries
    */
   public async getPhoneCallLogs(limit: number = 10) {
-    const { exotelService } = await import("./exotelService");
-    const logs = exotelService.getCallLogs(limit);
+    const { vobizService } = await import("./vobizService");
+    const logs = vobizService.getCallLogs(limit);
     return {
       success: true,
       count: logs.length,

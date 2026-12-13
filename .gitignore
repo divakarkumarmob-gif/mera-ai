@@ -7,3 +7,6 @@ data/
 .cache/
 scratch/
 chrome/
+allen-tests/
+.tg_upload/
+*.pdf

@@ -149,9 +149,9 @@ export class WhatsAppGroupSuperPowersEngine {
             }
             return { handled: true, replyText: "Call lagana sirf Boss ke authorization par hota hai, par maine aapka request note kar liya hai." };
           }
-          const { exotelService } = await import("../exotelService");
+          const { vobizService } = await import("../vobizService");
           const { contactsService } = await import("../contactsService");
-          const config = exotelService.getConfig();
+          const config = vobizService.getConfig();
           const bossNumber = config.bossNotificationNumber || process.env.BOSS_WHATSAPP_NUMBER || "919315570187";
 
           let targetNumber = bossNumber;
@@ -174,7 +174,7 @@ export class WhatsAppGroupSuperPowersEngine {
             }
           }
 
-          const callRes = await exotelService.makeOutboundCall({
+          const callRes = await vobizService.makeOutboundCall({
             to: targetNumber,
             customMessage: parameters.reason || "Group se call request"
           });

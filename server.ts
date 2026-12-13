@@ -125,7 +125,11 @@ async function startServer() {
       reqPath.startsWith("/api/gaming/freefire/helper/download") ||
       reqPath.startsWith("/api/instagram/webhook") ||
       reqPath.startsWith("/api/telegram/webhook") ||
-      reqPath.startsWith("/api/exotel/") ||
+      reqPath.startsWith("/api/vobiz/incoming-call") ||
+      reqPath.startsWith("/api/vobiz/answer") ||
+      reqPath.startsWith("/api/vobiz/process-speech") ||
+      reqPath.startsWith("/api/vobiz/call-status") ||
+      reqPath.startsWith("/api/vobiz/audio/") ||
       reqPath.startsWith("/api/location/") ||
       reqPath === "/health" ||
       reqPath === "/api/health" ||

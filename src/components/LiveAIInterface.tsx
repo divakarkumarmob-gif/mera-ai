@@ -13,7 +13,7 @@ const WifiRadarModal = lazy(() => import('./WifiRadarModal'));
 const HolographicLabModal = lazy(() => import('./HolographicLabModal').then((m) => ({ default: m.HolographicLabModal })));
 const FreeFireCoachModal = lazy(() => import('./FreeFireCoachModal').then((m) => ({ default: m.FreeFireCoachModal })));
 const PhoneIntelligenceModal = lazy(() => import('./PhoneIntelligenceModal'));
-const ExotelTelephonyModal = lazy(() => import('./ExotelTelephonyModal').then((m) => ({ default: m.ExotelTelephonyModal })));
+const VobizTelephonyModal = lazy(() => import('./VobizTelephonyModal').then((m) => ({ default: m.VobizTelephonyModal })));
 const ModelTesterCapsule = lazy(() => import('./ModelTesterCapsule').then((m) => ({ default: m.ModelTesterCapsule })));
 const LearningCapsule = lazy(() => import('./LearningCapsule').then((m) => ({ default: m.LearningCapsule })));
 import { Gamepad2, PhoneCall, FlaskConical } from 'lucide-react';
@@ -354,7 +354,7 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
     const [hologramInitialModel, setHologramInitialModel] = useState('arc_reactor');
     const [showLearningCapsule, setShowLearningCapsule] = useState(false);
     const [showPhoneIntelligence, setShowPhoneIntelligence] = useState(false);
-    const [showExotelModal, setShowExotelModal] = useState(false);
+    const [showVobizModal, setShowVobizModal] = useState(false);
     const [showModelTester, setShowModelTester] = useState(false);
     const [showFreeFireCoach, setShowFreeFireCoach] = useState(false);
     const [showSongPreviewModal, setShowSongPreviewModal] = useState(false);
@@ -3721,7 +3721,7 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
                                             {/* Friday Instagram Direct Bot Card */}
                                             <InstagramBotCard />
 
-                                            {/* 🇮🇳 Friday Indian Cloud Telephony (+91 Exotel) Card */}
+                                            {/* 🇮🇳 Friday Indian Cloud Telephony (+91 Vobiz Call Assistant) Card */}
                                             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-cyan-950/40 via-slate-900 to-indigo-950/40 border border-cyan-500/30 flex items-center justify-between">
                                                 <div className="flex items-center gap-3">
                                                     <div className="p-2.5 rounded-xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-400 shadow-[0_0_12px_rgba(6,182,212,0.3)]">
@@ -3729,16 +3729,16 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
                                                     </div>
                                                     <div>
                                                         <div className="flex items-center gap-2">
-                                                            <h5 className="text-xs font-bold text-white">Indian Telephony Gateway (+91)</h5>
-                                                            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-orange-500/20 border border-orange-500/30 text-orange-400">
-                                                                Exotel Inbound & Outbound
+                                                            <h5 className="text-xs font-bold text-white">Vobiz AI Call Assistant (+91)</h5>
+                                                            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-emerald-500/20 border border-emerald-500/30 text-emerald-300">
+                                                                Vobiz Divert & Dialer
                                                             </span>
                                                         </div>
-                                                        <p className="text-[10px] text-slate-400">Live AI Call Receptionist, Dialer & Voice Transcripts</p>
+                                                        <p className="text-[10px] text-slate-400">Busy / Unanswered / Out-of-Network Call Handler & Dialer</p>
                                                     </div>
                                                 </div>
                                                 <button
-                                                    onClick={() => setShowExotelModal(true)}
+                                                    onClick={() => setShowVobizModal(true)}
                                                     className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow-md transition-all cursor-pointer flex items-center gap-1"
                                                 >
                                                     <span>Open Gateway</span>
@@ -3858,7 +3858,7 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
                 {showHologramLab && <HolographicLabModal isOpen={true} onClose={() => setShowHologramLab(false)} initialModelId={hologramInitialModel} />}
                 {showFreeFireCoach && <FreeFireCoachModal isOpen={true} onClose={() => setShowFreeFireCoach(false)} />}
                 {showPhoneIntelligence && <PhoneIntelligenceModal isOpen={true} onClose={() => setShowPhoneIntelligence(false)} />}
-                {showExotelModal && <ExotelTelephonyModal isOpen={true} onClose={() => setShowExotelModal(false)} />}
+                {showVobizModal && <VobizTelephonyModal isOpen={true} onClose={() => setShowVobizModal(false)} />}
                 {showModelTester && <ModelTesterCapsule isOpen={true} onClose={() => setShowModelTester(false)} />}
                 {showLearningCapsule && <LearningCapsule onClose={() => setShowLearningCapsule(false)} />}
             </Suspense>
