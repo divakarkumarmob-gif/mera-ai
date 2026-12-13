@@ -35,6 +35,7 @@ import { telegramSecurityBotService } from "./src/services/telegramSecurityBotSe
 import { serverFirewallService } from "./src/services/serverFirewallService";
 import { scheduledAutomationService } from "./src/services/scheduledAutomationService";
 import { fridayStudyService } from "./src/services/fridayStudyService";
+import { neetTestPrepScheduler } from "./src/services/neetTestPrepScheduler";
 import { buildGeminiChatHistory } from "./src/utils/geminiHistoryHelper";
 import { freeFireGamingService } from "./src/services/freeFireGamingService";
 import { telegramMemoryBotService } from "./src/services/telegramMemoryBotService";
@@ -250,6 +251,7 @@ async function startServer() {
   dailyUpdateReminderScheduler.start();
   scheduledAutomationService.start();
   fridayStudyService.start();
+  neetTestPrepScheduler.start();
 
   backgroundTasksService.onTaskChange((task) => {
     const payload = JSON.stringify({ type: "background_task_event", task });

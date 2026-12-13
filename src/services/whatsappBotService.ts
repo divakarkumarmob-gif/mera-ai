@@ -3041,6 +3041,62 @@ class WhatsAppBotService {
     }
   }
 
+  public async sendDocumentMessage(
+    target: string,
+    docSource: string | Buffer,
+    fileName: string,
+    caption?: string,
+    mimetype: string = "application/pdf"
+  ): Promise<{ success: boolean; message: string }> {
+    if (!this.isConnected || !this.sock) {
+      return { success: false, message: "WhatsApp bot is not connected." };
+    }
+
+    const rawWs = this.sock?.ws?.socket || this.sock?.ws;
+    const wsState = rawWs?.readyState;
+    if (wsState !== undefined && wsState !== 1) {
+      this.isConnected = false;
+      setTimeout(() => this.initSocket(), 500);
+      return {
+        success: false,
+        message: "WhatsApp connection went stale. Reconnecting now — please retry sending in a few seconds.",
+      };
+    }
+
+    try {
+      let jid = target;
+      if (!jid.includes("@")) {
+        let cleanPhone = target.replace(/[\s\-\(\)\+]/g, "").trim();
+        if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
+        jid = `${cleanPhone}@s.whatsapp.net`;
+      }
+
+      const docPayload = typeof docSource === "string" ? { url: docSource } : docSource;
+      const cleanCaption = caption ? this.formatWhatsAppMarkdown(caption) : undefined;
+
+      const sendRes = await this.sock.sendMessage(jid, {
+        document: docPayload,
+        mimetype,
+        fileName: fileName || "document.pdf",
+        ...(cleanCaption ? { caption: cleanCaption } : {}),
+      });
+
+      if (!sendRes?.key?.id) {
+        return {
+          success: false,
+          message: "WhatsApp did not confirm document delivery.",
+        };
+      }
+
+      this.trackSentMessageId(sendRes.key.id);
+      const recipientKey = jid.replace(/@.*$/, "");
+      humanBotFirewallService.recordDispatchedMessage("whatsapp", recipientKey);
+      return { success: true, message: `Document ${fileName} delivered to ${jid}!` };
+    } catch (e: any) {
+      return { success: false, message: `Failed to send document: ${e?.message || e}` };
+    }
+  }
+
   public async sendGifMessage(
     target: string,
     gifSource: string | Buffer,
