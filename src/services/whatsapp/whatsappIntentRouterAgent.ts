@@ -1,5 +1,6 @@
 import { SenderIdentity } from "./whatsappIdentityAgent";
 import { whatsappHistoryEngine } from "./whatsappHistoryEngine";
+import { baileysLiveStore } from "./baileysLiveStore";
 
 export type MessageIntent =
   | "TOOL_CALL"
@@ -59,11 +60,31 @@ export class WhatsAppIntentRouterAgent {
     if (isMemoryQuery) {
       let memoryContext = "";
       try {
-        const recentHistory = await whatsappHistoryEngine.getRecentBossContext(replyJid, 8);
-        if (recentHistory && recentHistory.length > 0) {
-          memoryContext = recentHistory
+        // Fast in-memory thread-isolated lookup (zero Firestore latency & zero Boss context leak)
+        const liveMsgs = replyJid ? baileysLiveStore.getLiveMessages(replyJid, 8) : null;
+        if (liveMsgs && liveMsgs.length > 0) {
+          memoryContext = liveMsgs
             .map((m) => `${m.senderName}: "${m.text}"`)
             .join("\n");
+        } else {
+          const cleanPhoneDigits = (identity.phone || "").replace(/\D/g, "").slice(-10);
+          const cached = whatsappHistoryEngine
+            .getCachedMessages()
+            .filter((m) => {
+              if (m.isGroup) return false;
+              if (replyJid && m.replyJid === replyJid) return true;
+              if (cleanPhoneDigits.length === 10) {
+                const mReplyDigits = (m.replyJid || "").replace(/\D/g, "");
+                const mSenderDigits = (m.senderPhone || "").replace(/\D/g, "");
+                return mReplyDigits.endsWith(cleanPhoneDigits) || mSenderDigits.endsWith(cleanPhoneDigits);
+              }
+              return false;
+            })
+            .slice(0, 8)
+            .reverse();
+          if (cached.length > 0) {
+            memoryContext = cached.map((m) => `${m.senderName}: "${m.text}"`).join("\n");
+          }
         }
       } catch (memErr) {
         console.warn("[IntentRouterAgent] Memory retrieval notice:", memErr);

@@ -4,6 +4,7 @@ import { whatsappIntentRouterAgent, IntentRouteResult } from "./whatsappIntentRo
 import { whatsappContactsHumanEngine } from "./whatsappContactsHumanEngine";
 import { whatsappUnknownAssistantEngine } from "./whatsappUnknownAssistantEngine";
 import { QuotedMessageContext } from "./whatsappTypes";
+import type { ContactEntry } from "../contactsService";
 
 export interface PipelineExecutionResult {
   handled: boolean;
@@ -33,14 +34,16 @@ export class WhatsAppTieredRouterAgent {
     replyJid: string,
     isSenderOwner: boolean,
     messageKey: any,
-    quotedMessage?: QuotedMessageContext | null
+    quotedMessage?: QuotedMessageContext | null,
+    preResolvedContact?: ContactEntry | null
   ): Promise<PipelineExecutionResult> {
     // Step 1: Identity & Relationship Resolver
     const identity = await whatsappIdentityAgent.resolveIdentity(
       senderPhone,
       senderDisplayName,
       replyJid,
-      isSenderOwner
+      isSenderOwner,
+      preResolvedContact
     );
 
     console.log(

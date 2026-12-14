@@ -36,11 +36,12 @@ export class WhatsAppIdentityAgent {
     senderPhone: string,
     senderDisplayName: string,
     replyJid: string,
-    isSenderOwner: boolean
+    isSenderOwner: boolean,
+    preResolvedContact?: ContactEntry | null
   ): Promise<SenderIdentity> {
     const cleanPhone = (senderPhone || "").replace(/\D/g, "");
 
-    // 1. Check if Boss / Owner
+    // 1. Check if Boss / Owner (strictly gated on authenticated isSenderOwner)
     if (isSenderOwner) {
       return {
         role: "BOSS",
@@ -55,15 +56,18 @@ export class WhatsAppIdentityAgent {
       };
     }
 
-    // 2. Query contacts book in contactsService
-    let contact: ContactEntry | undefined;
+    // 2. Query contacts book in contactsService (strictly by verified phone digits, never untrusted pushName)
+    let contact: ContactEntry | undefined =
+      preResolvedContact && preResolvedContact.id && preResolvedContact.id !== "temp" && preResolvedContact.id !== "owner_default"
+        ? preResolvedContact
+        : undefined;
     try {
-      if (cleanPhone) {
+      if (!contact && cleanPhone.length >= 7) {
         contact = await contactsService.findContact(cleanPhone);
       }
-      if ((!contact || contact.id === "temp") && senderDisplayName && senderDisplayName !== "Unknown") {
+      if (!contact && !cleanPhone && senderDisplayName && senderDisplayName !== "Unknown") {
         const byName = await contactsService.findContact(senderDisplayName);
-        if (byName && byName.id !== "temp") {
+        if (byName && byName.id !== "temp" && byName.id !== "owner_default") {
           contact = byName;
         }
       }
@@ -71,31 +75,19 @@ export class WhatsAppIdentityAgent {
       console.warn("[IdentityAgent] Contact lookup warning:", e);
     }
 
-    // A "temp" ID indicates an unsaved number placeholder, not a saved contact
-    if (contact && contact.id === "temp") {
+    // A "temp" or "owner_default" ID is not a verified non-owner saved contact
+    if (contact && (contact.id === "temp" || contact.id === "owner_default")) {
       contact = undefined;
     }
 
-    // If contact is marked as owner/boss/self
+    // Resolve relation safely — never elevate an unauthenticated sender (isSenderOwner=false) to BOSS
     const rawRelation = (contact?.relation || "").toLowerCase().trim();
-    if (rawRelation === "owner" || rawRelation === "boss" || rawRelation === "self") {
-      return {
-        role: "BOSS",
-        displayName: "Boss (DK)",
-        contactName: contact?.name || "DK",
-        phone: cleanPhone || contact?.phone || "me",
-        relation: "owner",
-        isOwner: true,
-        isKnownContact: true,
-        modelTier: "ADVANCED",
-        personaType: "CHIEF_OF_STAFF",
-      };
-    }
+    const isBossRelation = rawRelation === "owner" || rawRelation === "boss" || rawRelation === "self";
 
     // 3. Resolve role from saved contact relation
     if (contact) {
       const contactName = contact.name || senderDisplayName || "Friend";
-      const relation = rawRelation;
+      const relation = isBossRelation ? "friend" : rawRelation;
 
       let role: SenderRole = "SAVED_CONTACT";
       if (/\b(?:girlfriend|gf|crush|jaan|lover|babu|shona)\b/i.test(relation)) {

@@ -1027,11 +1027,13 @@ class WhatsAppBotService {
 
     this.sock.ev.on("messages.upsert", async ({ messages, type }: any) => {
       if (type !== "notify" && type !== "append") return;
+      if (!Array.isArray(messages) || messages.length === 0) return;
 
-      for (const msg of messages) {
-        try {
-          const remoteJid: string = msg.key?.remoteJid || "";
-          if (!remoteJid) continue;
+      await Promise.allSettled(
+        messages.map(async (msg: any) => {
+          try {
+            const remoteJid: string = msg.key?.remoteJid || "";
+            if (!remoteJid) return;
 
           if (!remoteJid.includes("broadcast") && !remoteJid.includes("@broadcast")) {
             this.recentActiveJids.add(remoteJid);
@@ -1047,7 +1049,7 @@ class WhatsAppBotService {
               const { whatsappIntelligenceService } = require("./whatsapp/whatsappIntelligenceService");
               whatsappIntelligenceService.recordStatusStory(msg);
             } catch {}
-            continue;
+            return;
           }
 
           // -- WhatsApp Location / LiveLocation -> Firestore Bridge -------------
@@ -1076,7 +1078,7 @@ class WhatsAppBotService {
           }
 
           const text = this.extractMessageText(msg);
-          if (!text) continue;
+          if (!text) return;
 
           const isGroup = remoteJid.endsWith("@g.us");
           const isFromMe = !!msg.key?.fromMe;
@@ -1099,7 +1101,7 @@ class WhatsAppBotService {
               });
             }
             // CRITICAL: Drop immediately so reactions never enter history or trigger AI replies!
-            continue;
+            return;
           }
 
           // ── WhatsApp Native Inbuilt Meta AI Interception ──
@@ -1112,7 +1114,7 @@ class WhatsAppBotService {
               return Buffer.alloc(0);
             };
             const handled = await whatsappMetaAiBridgeEngine.handleIncomingMetaAiMessage(this.sock, msg, downloadFn);
-            if (handled) continue;
+            if (handled) return;
           }
 
           if (isFromMe) {
@@ -1151,8 +1153,8 @@ class WhatsAppBotService {
               });
             }
 
-            if (isBotSelfEcho) continue;
-            if (!isGroup) continue;
+            if (isBotSelfEcho) return;
+            if (!isGroup) return;
           }
 
           const senderJid: string = isGroup
@@ -1160,10 +1162,11 @@ class WhatsAppBotService {
             : remoteJid;
 
           const isParticipantLid = senderJid.endsWith("@lid");
+          const candidateAlt = isGroup ? (msg as any).key?.participantAlt : (msg as any).key?.remoteJidAlt;
           const realPhoneJid: string | undefined =
             (msg as any).key?.senderPn ||
             (msg as any).key?.participantPn ||
-            (isGroup ? (msg as any).key?.participantAlt : (msg as any).key?.remoteJidAlt) ||
+            (candidateAlt && !String(candidateAlt).endsWith("@lid") ? candidateAlt : undefined) ||
             (!isParticipantLid ? senderJid : undefined);
 
           const ownerPhone = (process.env.OWNER_WHATSAPP_NUMBER || "").replace(/\D/g, "");
@@ -1182,7 +1185,7 @@ class WhatsAppBotService {
 
           const replyJid: string = isGroup
             ? remoteJid
-            : realPhoneJid
+            : realPhoneJid && !String(realPhoneJid).endsWith("@lid") && senderPhone.length >= 7
             ? `${senderPhone}@s.whatsapp.net`
             : senderJid;
 
@@ -1239,7 +1242,7 @@ class WhatsAppBotService {
 
           // If this is a historical sync append, record into memory and skip auto-replies
           if (type === "append") {
-            continue;
+            return;
           }
 
           // ── GROUP COLLECTIVE LEARNING & AUTO-MODERATION ─────────────────────
@@ -1265,7 +1268,7 @@ class WhatsAppBotService {
                 );
                 if (safetyRes.handled && safetyRes.replyText) {
                   await this.sendHumanLikeMessage(remoteJid, safetyRes.replyText, text, msg.key);
-                  continue;
+                  return;
                 }
               } catch (safetyCmdErr) {
                 console.warn("[WhatsAppBot] Group safety command error:", safetyCmdErr);
@@ -1297,7 +1300,7 @@ class WhatsAppBotService {
                 });
                 if (studyRes.handled && studyRes.replyText) {
                   await this.sendHumanLikeMessage(remoteJid, studyRes.replyText, text, msg.key);
-                  continue;
+                  return;
                 }
               } catch (studyErr) {
                 console.warn("[WhatsAppBot] Friday Study group handler error:", studyErr);
@@ -1326,7 +1329,7 @@ class WhatsAppBotService {
                 } else {
                   await this.sendHumanLikeMessage(replyJid, powerRes.replyText, text, msg.key);
                 }
-                continue;
+                return;
               }
             } catch (powerErr) {
               console.warn("[WhatsAppBot] Super Power command error:", powerErr);
@@ -1355,7 +1358,7 @@ class WhatsAppBotService {
                 } else {
                   await this.sendHumanLikeMessage(replyJid, naturalRes.replyText, text, msg.key);
                 }
-                continue;
+                return;
               }
             } catch (naturalErr) {
               console.warn("[WhatsAppBot] Natural command resolution error:", naturalErr);
@@ -1397,7 +1400,7 @@ class WhatsAppBotService {
               if (modResult.intercepted) {
                 // Offending message detected and moderated (deleted/warned)! Skip further processing.
                 console.log(`[WhatsAppBot] Moderated offensive message in ${groupName || remoteJid} from +${senderPhone} (deleted: ${modResult.deleted})`);
-                continue;
+                return;
               }
             } catch (modErr) {
               console.warn("[WhatsAppBot] Group safety moderation error:", modErr);
@@ -1449,7 +1452,7 @@ class WhatsAppBotService {
                   "",
                   msg.key
                 );
-                continue;
+                return;
               }
             } catch (contactErr) {
               console.error("[WhatsAppBot] Contact card saving error:", contactErr);
@@ -1540,7 +1543,7 @@ class WhatsAppBotService {
                               });
                             }
                             await this.sendHumanLikeMessage(replyJid, humRes.replyText, transcribed, msg.key);
-                            continue;
+                            return;
                           } catch (humErr) {
                             console.warn("[WhatsAppBot] Voice humming song error:", humErr);
                           }
@@ -1574,7 +1577,7 @@ class WhatsAppBotService {
                                 msg.key
                               );
                             }
-                            continue;
+                            return;
                           }
 
                           // B. Spoken "Friday" Wake-word / Mention Detection
@@ -1607,7 +1610,7 @@ class WhatsAppBotService {
                                 true
                               );
                             }
-                            continue;
+                            return;
                           }
 
                           // C. Group Auto-Transcribe Mode (@voicenote on)
@@ -1619,7 +1622,7 @@ class WhatsAppBotService {
                               "",
                               msg.key
                             );
-                            continue;
+                            return;
                           }
                         } else if (isFromOwner) {
                           // 2. Owner 1-on-1 Chat Voice Debounce
@@ -1689,7 +1692,7 @@ class WhatsAppBotService {
                             messageKey: msg.key,
                             quotedMessage,
                           });
-                          continue;
+                          return;
                         } else {
                           // Non-owner 1-on-1 voice note: register into visionMemoryService and intelligence service with transcribed text
                           visionMemoryService
@@ -1721,7 +1724,7 @@ class WhatsAppBotService {
                           if (quotedMessage && quotedMessage.isReply) {
                             try {
                               const handled = await this.handleQuotedMediaSummary(replyJid, transcribed, quotedMessage, msg.key, true);
-                              if (handled) continue;
+                              if (handled) return;
                             } catch (qErr) {
                               console.warn("[WhatsAppBot] Non-owner quoted voice error:", qErr);
                             }
@@ -1757,7 +1760,7 @@ class WhatsAppBotService {
                               console.warn("[WhatsAppBot] Non-owner voice auto-reply error:", replyErr);
                             }
                           }
-                          continue;
+                          return;
                         }
                       }
                     } catch (sttErr) {
@@ -1780,7 +1783,7 @@ class WhatsAppBotService {
                       await this.sendHumanLikeMessage(replyJid, "👁️ *Photo analyze & summarize ho rahi hai...* ⚡", "", msg.key);
                       const summaryRes = await visionMemoryService.generateMediaSummary(buffer, "image/jpeg", cap, undefined, replyJid);
                       await this.sendHumanLikeMessage(replyJid, summaryRes, "", msg.key);
-                      continue;
+                      return;
                     }
                   }
 
@@ -1796,7 +1799,7 @@ class WhatsAppBotService {
                       await this.sendHumanLikeMessage(replyJid, `📄 *Document / PDF (${fileName || "file"}) analyze & summarize ho raha hai...* ⚡`, "", msg.key);
                       const summaryRes = await visionMemoryService.generateMediaSummary(buffer, mimeType, cap, fileName, replyJid);
                       await this.sendHumanLikeMessage(replyJid, summaryRes, "", msg.key);
-                      continue;
+                      return;
                     }
                   }
 
@@ -1804,7 +1807,7 @@ class WhatsAppBotService {
                     await this.sendHumanLikeMessage(replyJid, "🎬 *Video analyze & summarize ho rahi hai...* ⚡", "", msg.key);
                     const summaryRes = await visionMemoryService.generateMediaSummary(buffer, "video/mp4", caption, fileName, replyJid);
                     await this.sendHumanLikeMessage(replyJid, summaryRes, "", msg.key);
-                    continue;
+                    return;
                   }
 
                   const analyzed = await visionMemoryService.processIncomingMedia(
@@ -1849,14 +1852,14 @@ class WhatsAppBotService {
                       caption,
                       msg.key
                     );
-                    continue;
+                    return;
                   }
                 }
               }
             } catch (mediaErr) {
               console.warn("[WhatsAppBot] Media processing error:", mediaErr);
             }
-            continue;
+            return;
           }
 
           let consumedByDailyUpdate = false;
@@ -1884,7 +1887,7 @@ class WhatsAppBotService {
                 quotedMessage || pendingVoice.quotedMessage,
                 !isFollowUpRequestingTranscript || isFollowUpRequestingVoice
               ).catch((e) => console.error("[WhatsAppBot] Follow-up voice handling error:", e));
-              continue;
+              return;
             }
 
             // 1. Voice PIN
@@ -1953,7 +1956,8 @@ class WhatsAppBotService {
               );
             }
           } else if (!isGroup && this.autoReplyEnabled && this.sock && this.isConnected) {
-            // 1-on-1 Personal Chats (Batch Debounced & Queued with in-flight mutex)
+            // 1-on-1 Personal Chats (Fast debounce + isolated per-chat queue)
+            const FAST_NON_OWNER_DEBOUNCE_MS = 250;
             humanBotFirewallService.touchUserActivity(this.sock);
             whatsappChatQueueEngine.enqueue(
               replyJid,
@@ -2009,7 +2013,8 @@ class WhatsAppBotService {
                       replyJid,
                       `⚠️ *Access Restricted:* Virtual Girlfriend Mode & Profile Management sirf Boss (DK) ke liye authorized hai.\n\n_Agar aapko access chahiye to Boss DK se unke WhatsApp par request karein:_ \`pass allow all to ${batch.senderPhone}\``,
                       batch.combinedText,
-                      batch.latestMessageKey
+                      batch.latestMessageKey,
+                      { fastReply: true }
                     );
                     return;
                   }
@@ -2017,7 +2022,7 @@ class WhatsAppBotService {
                     if (girlfriendProfileService.isOnboardingActive(replyJid)) {
                       const onboardRes = await girlfriendProfileService.handleOnboardingTurn(replyJid, batch.combinedText, "whatsapp");
                       if (onboardRes.handled) {
-                        await this.sendHumanLikeMessage(replyJid, onboardRes.replyText, batch.combinedText, batch.latestMessageKey);
+                        await this.sendHumanLikeMessage(replyJid, onboardRes.replyText, batch.combinedText, batch.latestMessageKey, { fastReply: true });
                         if (onboardRes.isComplete && !this.isGirlfriendModeActive(replyJid)) {
                           await this.startGirlfriendMode(replyJid, "@girlfriend mode_b 60", batch.latestMessageKey, batch.senderName);
                         }
@@ -2026,7 +2031,7 @@ class WhatsAppBotService {
                     }
                     const cmdRes = await girlfriendProfileService.handleProfileCommand(batch.combinedText, replyJid, "whatsapp");
                     if (cmdRes.handled) {
-                      await this.sendHumanLikeMessage(replyJid, cmdRes.replyText, batch.combinedText, batch.latestMessageKey);
+                      await this.sendHumanLikeMessage(replyJid, cmdRes.replyText, batch.combinedText, batch.latestMessageKey, { fastReply: true });
                       return;
                     }
                   }
@@ -2038,29 +2043,44 @@ class WhatsAppBotService {
 
                 // 3. Process via Sub-Agent Pipeline:
                 // Identity -> Privacy Guardian -> Intent & Memory -> (Contacts Human / Unknown Assistant)
-                const pipelineResult = await whatsappTieredRouterAgent.processIncomingMessage(
-                  batch.combinedText,
-                  batch.senderPhone,
-                  batch.senderName,
-                  replyJid,
-                  false,
-                  batch.latestMessageKey,
-                  batch.quotedMessage
-                );
-
-                if (pipelineResult.handled && pipelineResult.replyText) {
-                  await this.sendHumanLikeMessage(
-                    replyJid,
-                    pipelineResult.replyText,
+                let replyText = "";
+                try {
+                  const pipelineResult = await whatsappTieredRouterAgent.processIncomingMessage(
                     batch.combinedText,
-                    batch.latestMessageKey
+                    batch.senderPhone,
+                    batch.senderName,
+                    replyJid,
+                    false,
+                    batch.latestMessageKey,
+                    batch.quotedMessage,
+                    senderContact
                   );
-                  return;
+                  if (pipelineResult.handled && pipelineResult.replyText) {
+                    replyText = pipelineResult.replyText;
+                  }
+                } catch (pipeErr) {
+                  console.error(`[WhatsAppBot] TieredRouter error for ${replyJid}:`, pipeErr);
                 }
+
+                // Never silently drop a non-owner message if pipeline returned unhandled or failed
+                if (!replyText) {
+                  replyText = isUnknownContact
+                    ? "Namaste! Main DK ka assistant hoon. DK abhi available nahi hain, par aap apna naam aur kaam bata dijiye, main unko note kara dunga 👍"
+                    : "Arey, DK abhi thoda busy hai kisi kaam me. Jaise hi free hoga baat karta hai 👍";
+                }
+
+                await this.sendHumanLikeMessage(
+                  replyJid,
+                  replyText,
+                  batch.combinedText,
+                  batch.latestMessageKey,
+                  { fastReply: true }
+                );
                 } finally {
                   this.pendingBatchReadKeys.delete(replyJid);
                 }
-              }
+              },
+              FAST_NON_OWNER_DEBOUNCE_MS
             );
           } else if (!isGroup && !isSenderOwner && this.sock && this.isConnected) {
             // Auto-reply disabled: still alert Boss of incoming 1-on-1 message!
@@ -2124,7 +2144,8 @@ class WhatsAppBotService {
         } catch (e) {
           console.error("[WhatsAppBot] Error processing message:", e);
         }
-      }
+      })
+      );
     });
   }
 
@@ -2834,7 +2855,13 @@ class WhatsAppBotService {
 
   // ── Outgoing Dispatches with Firewall ─────────────────────────────────────
 
-  public async sendHumanLikeMessage(jid: string, text: string, incomingText?: string, messageKey?: any): Promise<any> {
+  public async sendHumanLikeMessage(
+    jid: string,
+    text: string,
+    incomingText?: string,
+    messageKey?: any,
+    options?: { fastReply?: boolean }
+  ): Promise<any> {
     if (!this.sock) return null;
 
     // Safety Circuit-Breaker Check (Emergency 24-hour Auto Pause)
@@ -2865,7 +2892,8 @@ class WhatsAppBotService {
       jid,
       keysToRead,
       incomingText || "",
-      trimmed
+      trimmed,
+      options
     );
 
     humanBotFirewallService.recordDispatchedMessage("whatsapp", recipientKey);

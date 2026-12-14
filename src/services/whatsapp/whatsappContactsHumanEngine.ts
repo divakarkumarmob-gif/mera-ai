@@ -1,6 +1,6 @@
-import { getMessengerGeminiClient } from "../geminiKeyPoolService";
 import { SenderIdentity } from "./whatsappIdentityAgent";
 import { IntentRouteResult } from "./whatsappIntentRouterAgent";
+import { generateFastWhatsAppReply } from "./whatsappFastLlmHelper";
 
 export interface HumanChatSession {
   jid: string;
@@ -16,8 +16,9 @@ export class WhatsAppContactsHumanEngine {
 
   // Medium model chain for high empathy and natural human conversational fluency
   public static readonly MEDIUM_MODEL_CHAIN = [
-    "gemini-3.5-flash",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
   ];
 
@@ -110,30 +111,23 @@ FORMATTING RULES:
 - Use *bold* for emphasis, normal casual punctuation.
 - Output ONLY the reply message text without any prefixes.`;
 
-    const contents = [
-      { role: "user", parts: [{ text }] },
-    ];
+    const fullPrompt = `${systemPrompt}\n\nIncoming message from ${identity.displayName}:\n"${text}"`;
 
-    const ai = getMessengerGeminiClient();
+    const reply = await generateFastWhatsAppReply({
+      prompt: fullPrompt,
+      models: WhatsAppContactsHumanEngine.MEDIUM_MODEL_CHAIN,
+      tier: "messenger",
+      timeoutMs: 5500,
+      maxOutputTokens: 200,
+      taskLabel: "ContactsHumanEngine",
+    });
 
-    for (const model of WhatsAppContactsHumanEngine.MEDIUM_MODEL_CHAIN) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\nIncoming message from ${identity.displayName}:\n"${text}"` }] }],
-        });
-
-        const reply = response.text?.trim();
-        if (reply) {
-          // Record turn in session history
-          session.history.push({ role: "user", text });
-          session.history.push({ role: "model", text: reply });
-          if (session.history.length > 20) session.history = session.history.slice(-20);
-          return reply;
-        }
-      } catch (err) {
-        console.warn(`[ContactsHumanEngine] Model ${model} turn error:`, err);
-      }
+    if (reply) {
+      // Record turn in session history
+      session.history.push({ role: "user", text });
+      session.history.push({ role: "model", text: reply });
+      if (session.history.length > 20) session.history = session.history.slice(-20);
+      return reply;
     }
 
     // Natural human fallback

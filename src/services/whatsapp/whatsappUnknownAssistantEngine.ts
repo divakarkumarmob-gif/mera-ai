@@ -1,6 +1,6 @@
-import { getMessengerGeminiClient } from "../geminiKeyPoolService";
 import { SenderIdentity } from "./whatsappIdentityAgent";
 import { IntentRouteResult } from "./whatsappIntentRouterAgent";
+import { generateFastWhatsAppReply } from "./whatsappFastLlmHelper";
 
 export interface UnknownChatSession {
   jid: string;
@@ -15,6 +15,7 @@ export class WhatsAppUnknownAssistantEngine {
 
   // Fast/Low tier model chain for high throughput and swift assistant answers
   public static readonly LOW_MODEL_CHAIN = [
+    "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
@@ -76,34 +77,22 @@ STYLE & TONE:
 - Use *bold* for key terms.
 - Output ONLY the reply message text.`;
 
-    const ai = getMessengerGeminiClient();
+    const fullPrompt = `${systemPrompt}\n\n${recentContext ? `Recent chat context:\n${recentContext}\n\n` : ""}Incoming message from user:\n"${text}"`;
 
-    for (const model of WhatsAppUnknownAssistantEngine.LOW_MODEL_CHAIN) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: `${systemPrompt}\n\n${recentContext ? `Recent chat context:\n${recentContext}\n\n` : ""}Incoming message from user:\n"${text}"`,
-                },
-              ],
-            },
-          ],
-        });
+    const reply = await generateFastWhatsAppReply({
+      prompt: fullPrompt,
+      models: WhatsAppUnknownAssistantEngine.LOW_MODEL_CHAIN,
+      tier: "intent",
+      timeoutMs: 4500,
+      maxOutputTokens: 180,
+      taskLabel: "UnknownAssistantEngine",
+    });
 
-        const reply = response.text?.trim();
-        if (reply) {
-          session.history.push({ role: "user", text });
-          session.history.push({ role: "model", text: reply });
-          if (session.history.length > 15) session.history = session.history.slice(-15);
-          return reply;
-        }
-      } catch (err) {
-        console.warn(`[UnknownAssistantEngine] Model ${model} turn error:`, err);
-      }
+    if (reply) {
+      session.history.push({ role: "user", text });
+      session.history.push({ role: "model", text: reply });
+      if (session.history.length > 15) session.history = session.history.slice(-15);
+      return reply;
     }
 
     return "Namaste! Main DK ka assistant hoon. DK abhi available nahi hain, par aap apna naam aur kaam bata dijiye, main unko note kara dunga 👍";

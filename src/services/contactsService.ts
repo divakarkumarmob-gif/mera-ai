@@ -264,31 +264,49 @@ class ContactsService {
   }
 
   private isHydrated = false;
+  private lastHydrateAttemptAt = 0;
+  private hydrateInFlight: Promise<ContactEntry[]> | null = null;
 
   /**
    * Retrieves all contacts, merging Firestore results and local memory cache.
    */
   public async getAllContacts(forceRefresh = false): Promise<ContactEntry[]> {
-    if (!forceRefresh && this.inMemoryContacts.size > 0) {
+    if (!forceRefresh && (this.inMemoryContacts.size > 0 || this.isHydrated)) {
       return Array.from(this.inMemoryContacts.values()).sort((a, b) => b.timestamp - a.timestamp);
     }
 
-    let contacts: ContactEntry[] = [];
-    try {
-      const snapPromise = contactsCollection().orderBy("timestamp", "desc").get();
-      const snap = await Promise.race([
-        snapPromise,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Contacts Firestore timeout")), 1500)),
-      ]);
-      contacts = snap.docs.map((d) => this.stripInternal(d.data()));
-      this.isHydrated = true;
-    } catch {
-      contacts = Array.from(this.inMemoryContacts.values()).sort((a, b) => b.timestamp - a.timestamp);
+    const now = Date.now();
+    if (!forceRefresh && this.lastHydrateAttemptAt > 0 && now - this.lastHydrateAttemptAt < 30_000) {
+      return Array.from(this.inMemoryContacts.values()).sort((a, b) => b.timestamp - a.timestamp);
     }
 
-    // Cache locally
-    contacts.forEach((c) => this.inMemoryContacts.set(c.id, c));
-    return contacts;
+    if (this.hydrateInFlight) {
+      return this.hydrateInFlight;
+    }
+
+    this.lastHydrateAttemptAt = now;
+    this.hydrateInFlight = (async () => {
+      let contacts: ContactEntry[] = [];
+      try {
+        const snapPromise = contactsCollection().orderBy("timestamp", "desc").get();
+        const snap = await Promise.race([
+          snapPromise,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Contacts Firestore timeout")), 1500)),
+        ]);
+        contacts = snap.docs.map((d) => this.stripInternal(d.data()));
+        this.isHydrated = true;
+      } catch {
+        contacts = Array.from(this.inMemoryContacts.values()).sort((a, b) => b.timestamp - a.timestamp);
+      } finally {
+        this.hydrateInFlight = null;
+      }
+
+      // Cache locally
+      contacts.forEach((c) => this.inMemoryContacts.set(c.id, c));
+      return contacts;
+    })();
+
+    return this.hydrateInFlight;
   }
 
   /**

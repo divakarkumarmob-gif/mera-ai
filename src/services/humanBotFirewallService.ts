@@ -755,11 +755,15 @@ export class HumanBotFirewallService {
     jid: string,
     messageKeyOrKeys: any,
     _incomingText: string,
-    replyText: string
+    replyText: string,
+    options?: { fastReply?: boolean }
   ): Promise<void> {
     if (!sock) return;
 
-    const typingDelayMs = this.calculateWhatsAppFastTypingDelayMs(replyText);
+    const isFast = Boolean(options?.fastReply);
+    const typingDelayMs = isFast
+      ? this.gaussianRandom(450, 80, 320, 650)
+      : this.calculateWhatsAppFastTypingDelayMs(replyText);
     const keysToRead = Array.isArray(messageKeyOrKeys)
       ? messageKeyOrKeys.filter(Boolean)
       : messageKeyOrKeys
@@ -770,9 +774,9 @@ export class HumanBotFirewallService {
       // Cancel any pending offline timer as soon as we start responding
       this.cancelScheduledOffline();
 
-      // 1. Snappy blink pause when opening from offline (no 10-15s stall)
+      // 1. Snappy blink pause when opening from offline (skipped in fastReply mode)
       const wasOffline = !this.isPresenceCurrentlyOnline;
-      if (wasOffline) {
+      if (!isFast && wasOffline) {
         await this.sleep(this.gaussianRandom(150, 40, 80, 260));
       }
 
@@ -787,22 +791,22 @@ export class HumanBotFirewallService {
         await sock.readMessages(keysToRead).catch(() => {});
       }
 
-      // 4. Minimal natural transition beat before typing starts (~80-180ms)
-      await this.sleep(this.gaussianRandom(120, 30, 80, 180));
+      // 4. Minimal natural transition beat before typing starts
+      await this.sleep(isFast ? 40 : this.gaussianRandom(120, 30, 80, 180));
 
-      // 5. Presence "composing" (Shows 'typing...' to sender for 2-3 seconds)
+      // 5. Presence "composing" (Shows 'typing...' to sender)
       if (sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("composing", jid).catch(() => {});
       }
 
-      // 6. Hold visible "typing..." indicator strictly for 2-3 seconds (2000-3000ms)
+      // 6. Hold visible "typing..." indicator
       await this.sleep(typingDelayMs);
 
       // 7. Presence "paused" & immediate send
       if (sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("paused", jid).catch(() => {});
       }
-      await this.sleep(this.gaussianRandom(120, 30, 70, 200));
+      await this.sleep(isFast ? 40 : this.gaussianRandom(120, 30, 70, 200));
 
       // 8. Auto-schedule returning to OFFLINE after natural 3-5 minute inactivity (180s - 300s)
       const offlineDelay = this.gaussianRandom(

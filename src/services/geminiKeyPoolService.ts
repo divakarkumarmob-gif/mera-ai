@@ -255,16 +255,28 @@ export class GeminiKeyPoolService {
     };
 
     const matchIndex = (key: string) => this.keys.findIndex((k) => k.apiKey === key);
-    pushCandidate(primary.apiKey, primary.client, matchIndex(primary.apiKey));
-    pushCandidate(fallback.apiKey, fallback.client, matchIndex(fallback.apiKey));
-
     const now = Date.now();
+    const isHealthyKey = (idx: number) =>
+      idx < 0 || (now >= this.keys[idx].coolingDownUntil && this.keys[idx].dailyCount < this.HARD_DAILY_CAP);
+
+    const primaryIdx = matchIndex(primary.apiKey);
+    const fallbackIdx = matchIndex(fallback.apiKey);
+
+    if (isHealthyKey(primaryIdx)) {
+      pushCandidate(primary.apiKey, primary.client, primaryIdx);
+    }
+    if (isHealthyKey(fallbackIdx)) {
+      pushCandidate(fallback.apiKey, fallback.client, fallbackIdx);
+    }
+
     for (const k of this.keys) {
       if (now >= k.coolingDownUntil && k.dailyCount < this.HARD_DAILY_CAP) {
         pushCandidate(k.apiKey, k.client, k.index);
       }
     }
     // Include even cooling keys at the very end as last resort if nothing else succeeded
+    pushCandidate(primary.apiKey, primary.client, primaryIdx);
+    pushCandidate(fallback.apiKey, fallback.client, fallbackIdx);
     for (const k of this.keys) {
       pushCandidate(k.apiKey, k.client, k.index);
     }
