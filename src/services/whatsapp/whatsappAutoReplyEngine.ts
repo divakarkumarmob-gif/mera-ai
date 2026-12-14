@@ -7,6 +7,7 @@ import { whatsappHistoryEngine } from "./whatsappHistoryEngine";
 import { QuotedMessageContext } from "./whatsappTypes";
 import { whatsappDailyQuotaEngine } from "./whatsappDailyQuotaEngine";
 import { buildGeminiChatHistory } from "../../utils/geminiHistoryHelper";
+import { accurateTimeService } from "../accurateTimeService";
 
 const replyLimitsCol = () => db.collection("whatsapp_reply_limits");
 const replyCountsCol = () => db.collection("whatsapp_reply_counts");
@@ -418,8 +419,11 @@ export class WhatsAppAutoReplyEngine {
 
     const recentContactMsgs = await whatsappHistoryEngine.getRecentContactContext(senderPhone, 8);
     const recentChatHistory = whatsappHistoryEngine.formatConversationTranscript(recentContactMsgs);
+    const { promptBlock: temporalBlock } = await accurateTimeService.getLiveTemporalPromptBlock();
 
     const prompt = `You are replying on DK's (Divakar Kumar) personal WhatsApp account.
+
+${temporalBlock}
 
 CRITICAL MANDATE ON IDENTITY & PERSONA:
 - DK (Divakar Kumar) is the HUMAN OWNER of this account and your Boss.
@@ -935,8 +939,11 @@ TONE & STYLE (STRICT WHATSAPP FORMATTING):
           .map((m) => `• [${m.dateStr || "Recent"}] ${m.senderName} (${m.senderPhone ? "+" + m.senderPhone : "Member"}): "${m.text}"`)
           .join("\n")
       : "\nNo prior recent group messages recorded in cache.";
+    const { promptBlock: temporalBlock } = await accurateTimeService.getLiveTemporalPromptBlock();
 
     const prompt = `You are Friday, the ultra-smart, witty, warm and polite AI assistant of DK (Divakar Kumar).
+
+${temporalBlock}
 You have been tagged or mentioned in a WhatsApp Group named "${groupName}".
 Message Sender: "${senderName.replace(/"/g, "'")}" (+${senderPhone})${quotedSnippet}
 

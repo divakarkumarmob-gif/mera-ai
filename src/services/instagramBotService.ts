@@ -11,6 +11,7 @@ import { aiAdvancedLearningService } from "./aiAdvancedLearningService";
 import { whatsappPrivacyGuardianAgent } from "./whatsapp/whatsappPrivacyGuardianAgent";
 import { SenderIdentity } from "./whatsapp/whatsappIdentityAgent";
 import { buildGeminiChatHistory, ChatHistoryInputTurn } from "../utils/geminiHistoryHelper";
+import { accurateTimeService } from "./accurateTimeService";
 
 export interface InstagramStatus {
   isLoggedIn: boolean;
@@ -460,7 +461,7 @@ class InstagramBotService {
           this.messageCallback({
             sender: senderUsername ? `📸 ${senderName} (@${senderUsername})` : `📸 ${senderName}`,
             text: extractedText,
-            time: new Date().toLocaleTimeString("en-IN", {
+            time: accurateTimeService.now().toLocaleTimeString("en-IN", {
               timeZone: "Asia/Kolkata",
               hour: "2-digit",
               minute: "2-digit",
@@ -750,8 +751,12 @@ class InstagramBotService {
 - If they say hi/hello or ask a general question, tech/study doubt, or chat: reply naturally and help them directly!
 - ONLY mention that DK is busy/occupied if they specifically ask about DK ("DK kahan hai", "DK se baat karni hai", etc.).`;
 
+    const { promptBlock: temporalBlock } = await accurateTimeService.getLiveTemporalPromptBlock();
+
     const systemInstruction = `You are replying to an Instagram Direct Message on DK's (Divakar Kumar) account.
 Your replies MUST feel 100% natural, human-paced, and conversational — just like casual WhatsApp texting.
+
+${temporalBlock}
 
 ${directivesContext}
 ${comprehensionContext}

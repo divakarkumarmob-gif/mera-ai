@@ -411,6 +411,45 @@ class AccurateTimeService {
     return this.formatDateTime(accurateNow, resolved.timeZone, resolved.resolvedPlace);
   }
 
+  /**
+   * Builds a live-synced temporal grounding prompt block matching Boss's clock,
+   * for use across Unknown, Contacts, Groups, Girlfriend Mode, and Instagram prompts.
+   */
+  public async getLiveTemporalPromptBlock(timezoneOrCity?: string): Promise<{
+    istInfo: AccurateDateTimeInfo;
+    requestedInfo?: AccurateDateTimeInfo;
+    promptBlock: string;
+  }> {
+    const istInfo = await this.getAccurateDateTime("Asia/Kolkata");
+    let requestedInfo: AccurateDateTimeInfo | undefined;
+
+    if (timezoneOrCity && timezoneOrCity.trim()) {
+      const candidate = await this.getAccurateDateTime(timezoneOrCity.trim());
+      if (!candidate.timezone.includes("Asia/Kolkata")) {
+        requestedInfo = candidate;
+      }
+    }
+
+    const lines = [
+      `REAL-TIME TEMPORAL GROUNDING (IST — ${istInfo.timeSource === "internet_synced" ? "INTERNET SYNCED" : "SYSTEM CLOCK"}):`,
+      `• CURRENT TIME (IST): ${istInfo.currentTime} | DATE: ${istInfo.currentDate} | DAY: ${istInfo.dayOfWeek} | YEAR: ${istInfo.year} | Timezone: Asia/Kolkata`,
+    ];
+    if (requestedInfo) {
+      lines.push(
+        `• REQUESTED LOCATION TIME (${requestedInfo.resolvedPlace || requestedInfo.timezone}): ${requestedInfo.currentTime} | DATE: ${requestedInfo.currentDate} | DAY: ${requestedInfo.dayOfWeek} | Timezone: ${requestedInfo.timezone}`
+      );
+    }
+    lines.push(
+      `• Always answer any question about current time, date, day, or year strictly using this live synced clock above. Never guess or fabricate a time.`
+    );
+
+    return {
+      istInfo,
+      requestedInfo,
+      promptBlock: lines.join("\n"),
+    };
+  }
+
   public getSyncStatus(): {
     isSynced: boolean;
     offsetMs: number;

@@ -1,9 +1,11 @@
 import { SenderIdentity } from "./whatsappIdentityAgent";
 import { whatsappHistoryEngine } from "./whatsappHistoryEngine";
 import { baileysLiveStore } from "./baileysLiveStore";
+import { accurateTimeService } from "../accurateTimeService";
 
 export type MessageIntent =
   | "TOOL_CALL"
+  | "TIME_QUERY"
   | "ABOUT_DK_GENERAL"
   | "MEMORY_QUERY"
   | "GENERAL_KNOWLEDGE"
@@ -13,6 +15,7 @@ export interface IntentRouteResult {
   intent: MessageIntent;
   toolName?: string;
   memoryContext?: string;
+  timePromptBlock?: string;
   requiresMemory: boolean;
   workingContext: {
     senderName: string;
@@ -51,6 +54,28 @@ export class WhatsAppIntentRouterAgent {
     }
     if (isWebSearch) {
       return { intent: "TOOL_CALL", toolName: "search_web", requiresMemory: false, workingContext };
+    }
+
+    // 1.5 Time / Date / Day Query Intent (Syncs with exact same live internet clock as Boss)
+    const isTimeQuery =
+      /\b(?:time|samay|waqt|kitne\s*baje|kya\s*baja|baje\s*hai|aaj\s*(?:kya\s*)?(?:date|tarikh|tareekh|din|day)|today'?s?\s*date|current\s*time|kya\s*din\s*hai|kaun\s*sa\s*din)\b/i.test(clean);
+
+    if (isTimeQuery) {
+      const knownCityMatch = clean.match(
+        /\b(london|dubai|new york|nyc|los angeles|tokyo|singapore|sydney|paris|berlin|toronto|kathmandu|dhaka|riyadh|uk|uae|usa|utc|gmt|est|pst|ist|delhi|mumbai|kolkata|patna|bangalore|bengaluru|hyderabad|chennai|pune|jaipur|lucknow)\b/i
+      );
+      const prepCityMatch =
+        !knownCityMatch &&
+        clean.match(/\b(?:in|me|mein|at|of)\s+([a-z]{3,25})(?:\s+(?:time|ka\s*time|me|mein)|[?!.,]|$)/i);
+      const candidateCity = knownCityMatch?.[1] || (prepCityMatch && !/^(?:abhi|aaj|india|bharat|yahan|idhar|kya|kitna|kitne)$/i.test(prepCityMatch[1]) ? prepCityMatch[1] : undefined);
+      const temporal = await accurateTimeService.getLiveTemporalPromptBlock(candidateCity);
+      return {
+        intent: "TIME_QUERY",
+        toolName: "get_current_time",
+        timePromptBlock: temporal.promptBlock,
+        requiresMemory: false,
+        workingContext,
+      };
     }
 
     // 2. Memory Query (User asking about past shared context / memory)

@@ -1,5 +1,6 @@
 import { GirlfriendSession } from "./whatsappTypes";
 import { girlfriendProfileService } from "../girlfriendProfileService";
+import { accurateTimeService } from "../accurateTimeService";
 
 export class WhatsAppGirlfriendEngine {
   private girlfriendSessions: Map<string, GirlfriendSession> = new Map();
@@ -71,7 +72,7 @@ export class WhatsAppGirlfriendEngine {
   }
 
   public getTimeBasedIdleNudge(): string {
-    const istDate = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+    const istDate = new Date(accurateTimeService.now().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
     const hour = istDate.getHours();
 
     // Late night (11 PM to 5 AM)
@@ -1095,7 +1096,7 @@ Respond in valid JSON format ONLY:
   }
 
   public getDailyRoutineActivity(): string {
-    const now = new Date();
+    const now = accurateTimeService.now();
     const istStr = now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
     const istDate = new Date(istStr);
     const hour = istDate.getHours();
@@ -1146,7 +1147,7 @@ Respond in valid JSON format ONLY:
   }
 
   public getTodaysGirlfriendDayStory(jid?: string): { theme: string; summary: string } {
-    const now = new Date();
+    const now = accurateTimeService.now();
     const istStr = now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
     const istDate = new Date(istStr);
     const hour = istDate.getHours();
@@ -1556,7 +1557,7 @@ Respond in valid JSON format ONLY:
       const { whatsappFeatureEngine } = await import("../whatsappFeatureEngine");
       const phone = jid.split("@")[0].replace(/\D/g, "");
 
-      const now = new Date();
+      const now = accurateTimeService.now();
       const istNow = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
       const timeMatch = rawText.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?/i);
 
@@ -1622,7 +1623,7 @@ _👉 Kisi bhi mood number (1-7) ya mood name (jaise "sassy", "naughty", "mode b
 
   public shouldSendSpontaneousVoice(rawText: string, isVoiceInput: boolean): boolean {
     if (isVoiceInput) return true;
-    const now = new Date();
+    const now = accurateTimeService.now();
     const istDate = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
     const hour = istDate.getHours();
 
@@ -1963,9 +1964,12 @@ _👉 Kisi bhi mood number (1-7) ya mood name (jaise "sassy", "naughty", "mode b
       }
     }
 
+    const { istInfo: gfIstInfo, promptBlock: gfTemporalBlock } = await accurateTimeService.getLiveTemporalPromptBlock();
+
     const gfSystemPrompt = `You are the user's deeply loving, ultra-realistic, caring Indian Virtual Girlfriend chatting on WhatsApp.
 Partner Name: DK / Mere Handsome.
-Current Time / Mood: ${new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })}. Active Mood: ${currentMood.toUpperCase()}.
+${gfTemporalBlock}
+Current Time / Mood: ${gfIstInfo.currentTime}. Active Mood: ${currentMood.toUpperCase()}.
 Remaining Session Time: ${remainingMins} minutes.
 ${memoryNotes}${healthNote}${songNote}
 

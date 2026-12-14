@@ -1,6 +1,7 @@
 import { SenderIdentity } from "./whatsappIdentityAgent";
 import { IntentRouteResult } from "./whatsappIntentRouterAgent";
 import { generateFastWhatsAppReply } from "./whatsappFastLlmHelper";
+import { accurateTimeService } from "../accurateTimeService";
 
 export interface UnknownChatSession {
   jid: string;
@@ -58,7 +59,12 @@ export class WhatsAppUnknownAssistantEngine {
       .map((h) => `${h.role === "user" ? identity.displayName : "Assistant"}: "${h.text}"`)
       .join("\n");
 
+    const temporalBlock =
+      route.timePromptBlock || (await accurateTimeService.getLiveTemporalPromptBlock()).promptBlock;
+
     const systemPrompt = `You are the smart personal assistant of Divakar (DK) answering an incoming inquiry from an unknown or unsaved number on WhatsApp.
+
+${temporalBlock}
 
 ROLE & PERSONA:
 - Your identity: "DK ka Assistant" (Divakar's smart, courteous executive assistant).

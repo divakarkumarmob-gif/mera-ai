@@ -1,6 +1,7 @@
 import { SenderIdentity } from "./whatsappIdentityAgent";
 import { IntentRouteResult } from "./whatsappIntentRouterAgent";
 import { generateFastWhatsAppReply } from "./whatsappFastLlmHelper";
+import { accurateTimeService } from "../accurateTimeService";
 
 export interface HumanChatSession {
   jid: string;
@@ -88,8 +89,12 @@ export class WhatsAppContactsHumanEngine {
     }
 
     const recentContext = session.history.slice(-6).map((h) => `${h.role === "user" ? identity.displayName : "Me"}: "${h.text}"`).join("\n");
+    const temporalBlock =
+      route.timePromptBlock || (await accurateTimeService.getLiveTemporalPromptBlock()).promptBlock;
 
     const systemPrompt = `You are a real, natural human chatting on WhatsApp with a close contact of Divakar (DK).
+
+${temporalBlock}
 
 🚨 ABSOLUTE SUPREME DIRECTIVE (ZERO AI DISCLOSURE):
 - You MUST TALK 100% LIKE A REAL HUMAN INSAAN!

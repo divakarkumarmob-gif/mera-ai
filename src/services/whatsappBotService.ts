@@ -28,6 +28,7 @@ import { fridayStudyService } from "./fridayStudyService";
 import { neetTestPrepScheduler } from "./neetTestPrepScheduler";
 import { whatsappChatQueueEngine } from "./whatsapp/whatsappChatQueueEngine";
 import { whatsappTieredRouterAgent } from "./whatsapp/whatsappTieredRouterAgent";
+import { accurateTimeService } from "./accurateTimeService";
 
 export type { QuotedMessageContext, IncomingMessage, WhatsAppStatus };
 
@@ -100,6 +101,7 @@ class WhatsAppBotService {
   private nightNudgeTimer: any = null;
 
   constructor() {
+    accurateTimeService.startAutoSync();
     this.restorePhoneFromFirestore().then(() => {
       this.initSocket().catch((err) => {
         console.log("[WhatsAppBot] Init standby:", err?.message || err);
@@ -859,7 +861,7 @@ class WhatsAppBotService {
 
         const isVideo = !!call.isVideo;
         const callTypeStr = isVideo ? "📹 WhatsApp Video Call" : "📞 WhatsApp Voice Call";
-        const timeStr = new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
+        const timeStr = accurateTimeService.now().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
 
         // Lookup saved contact details
         const { contactsService } = await import("./contactsService");
@@ -3602,7 +3604,7 @@ class WhatsAppBotService {
         const isBot = m.senderPhone === "bot" || /^(?:friday|bot)/i.test(m.senderName || "");
         return `${isBot ? "Friday" : m.senderName}: ${m.text}`;
       }),
-      timeOfDay: new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }),
+      timeOfDay: accurateTimeService.now().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }),
       userTimezone: "Asia/Kolkata"
     };
 

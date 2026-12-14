@@ -9,6 +9,7 @@ import { geminiKeyPoolService } from "../src/services/geminiKeyPoolService";
 import { humanBotFirewallService } from "../src/services/humanBotFirewallService";
 import { baileysLiveStore } from "../src/services/whatsapp/baileysLiveStore";
 import { WhatsAppChatQueueEngine } from "../src/services/whatsapp/whatsappChatQueueEngine";
+import { accurateTimeService } from "../src/services/accurateTimeService";
 
 describe("Concurrent Boss + Contact + Unknown WhatsApp Replies & Fast Reply Optimization", () => {
   beforeEach(() => {
@@ -302,5 +303,75 @@ describe("Concurrent Boss + Contact + Unknown WhatsApp Replies & Fast Reply Opti
     const contactRoute = await whatsappIntentRouterAgent.routeIntent("Hello", contactIdentity, "917000000002@s.whatsapp.net");
     const contactReply = await whatsappContactsHumanEngine.generateHumanReply("Hello", contactIdentity, contactRoute, "917000000002@s.whatsapp.net");
     expect(contactReply).toContain("DK abhi thoda busy hai");
+  });
+
+  it("injects the exact internet-synced live IST clock (matching Boss) into Unknown and Contact prompts even when local PC clock is wrong", async () => {
+    const originalFetch = globalThis.fetch;
+    accurateTimeService.stopAutoSync();
+    accurateTimeService.resetForTest();
+
+    // Skewed local clock (Dec 14, 2026) while true internet UTC is Apr 12, 2026 14:00:00 GMT (07:30 pm IST, Sunday)
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-14T14:50:00Z"));
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.com")) {
+        return new Response(null, {
+          status: 200,
+          headers: { date: "Sun, 12 Apr 2026 14:00:00 GMT" },
+        });
+      }
+      throw new Error("Offline");
+    }) as any;
+
+    const capturedPrompts: string[] = [];
+    const mockClient: any = {
+      models: {
+        generateContent: vi.fn().mockImplementation(async ({ contents }: any) => {
+          const text = contents?.[0]?.parts?.[0]?.text || "";
+          capturedPrompts.push(text);
+          return { text: "Abhi 07:30 pm IST ho rahe hain." };
+        }),
+      },
+    };
+    vi.spyOn(geminiKeyPoolService, "getTierCandidateClients").mockReturnValue([
+      { client: mockClient, apiKey: "key_sync_test", keyIndex: 0 },
+    ]);
+
+    try {
+      // 1. Unknown asks current time
+      const unknownRes = await whatsappTieredRouterAgent.processIncomingMessage(
+        "Abhi kitne baje hain?",
+        "917888999000",
+        "Guest",
+        "917888999000@s.whatsapp.net",
+        false,
+        {}
+      );
+      expect(unknownRes.handled).toBe(true);
+      expect(capturedPrompts[0]).toContain("INTERNET SYNCED");
+      expect(capturedPrompts[0]).toMatch(/07:30:/i);
+      expect(capturedPrompts[0]).toContain("12 April 2026");
+      expect(capturedPrompts[0]).toContain("Sunday");
+
+      // 2. Saved contact asks time in Dubai
+      await contactsService.saveContact("Neha", "917888999001", "friend");
+      const contactRes = await whatsappTieredRouterAgent.processIncomingMessage(
+        "Dubai me abhi kya time hai?",
+        "917888999001",
+        "Neha",
+        "917888999001@s.whatsapp.net",
+        false,
+        {}
+      );
+      expect(contactRes.handled).toBe(true);
+      expect(contactRes.route?.intent).toBe("TIME_QUERY");
+      expect(capturedPrompts[1]).toContain("INTERNET SYNCED");
+      expect(capturedPrompts[1]).toContain("Dubai");
+      expect(capturedPrompts[1]).toMatch(/06:00:/i); // 14:00 UTC = 18:00 (06:00 pm) Dubai (UTC+4)
+    } finally {
+      accurateTimeService.stopAutoSync();
+      accurateTimeService.resetForTest();
+      globalThis.fetch = originalFetch;
+    }
   });
 });
