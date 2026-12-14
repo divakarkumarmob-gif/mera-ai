@@ -407,6 +407,13 @@ class TelegramBotService {
     if (tgEarlierCompact) {
       prompt += `\n\n📜 EARLIER IN THIS CHAT (20+ msgs pehle ka pura memory — context ke liye yaad rakho):\n${tgEarlierCompact}\n`;
     }
+    const recentTgModel = tgHistory
+      .filter((h) => h.role === "model" && h.text && !h.text.startsWith("["))
+      .slice(-5)
+      .map((h) => `- "${h.text.slice(0, 120)}"`);
+    if (recentTgModel.length > 0) {
+      prompt += `\n\n[ANTI-REPETITION MANDATE — DO NOT REPEAT OR PARAPHRASE THESE RECENT REPLIES]:\n${recentTgModel.join("\n")}\n`;
+    }
 
     const learnIntimate = (reply: string) => {
       try {
@@ -420,7 +427,17 @@ class TelegramBotService {
 
     try {
       const { whatsappGirlfriendEngine } = await import("./whatsapp/whatsappGirlfriendEngine");
-      const openReply = await whatsappGirlfriendEngine.queryUncensoredGfEngine(prompt, text, tgHistory);
+      const tgSessionView = { tempHistory: tgHistory } as any;
+      let openReply = await whatsappGirlfriendEngine.queryUncensoredGfEngine(prompt, text, tgHistory);
+      if (openReply && whatsappGirlfriendEngine.isRepetitiveGfReply?.(openReply, tgSessionView)) {
+        const retryPrompt = `${prompt}\n[URGENT VARIATION OVERRIDE]: You ALREADY said "${openReply}" earlier! Write a COMPLETELY DIFFERENT, fresh reply.`;
+        const retry = await whatsappGirlfriendEngine.queryUncensoredGfEngine(retryPrompt, text, tgHistory);
+        if (retry && !whatsappGirlfriendEngine.isInvalidAiText(retry) && !whatsappGirlfriendEngine.isRepetitiveGfReply(retry, tgSessionView)) {
+          openReply = retry;
+        } else if (whatsappGirlfriendEngine.isRepetitiveGfReply?.(openReply, tgSessionView)) {
+          openReply = null;
+        }
+      }
       if (openReply && !whatsappGirlfriendEngine.isInvalidAiText(openReply)) {
         learnIntimate(openReply);
         stampClimax(openReply);
@@ -431,7 +448,7 @@ class TelegramBotService {
     }
 
     if (wge?.generateContextualRomanticFallback) {
-      const fallback = wge.generateContextualRomanticFallback(text, "mode_b");
+      const fallback = wge.generateContextualRomanticFallback(text, "mode_b", { tempHistory: tgHistory } as any);
       learnIntimate(fallback);
       stampClimax(fallback);
       return fallback;
