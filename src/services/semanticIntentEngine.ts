@@ -1237,14 +1237,20 @@ export class SemanticIntentEngine {
 
       if (toolName === "get_recent_whatsapp_statuses") {
         const { whatsappIntelligenceService } = await import("./whatsapp/whatsappIntelligenceService");
-        const list = await whatsappIntelligenceService.getRecentStatusStories(args.limit || 10, args.filterContactOrPhone);
+        const report = await whatsappIntelligenceService.getFormattedStatusesReport(
+          args.limit || 20,
+          args.filterContactOrPhone
+        );
         return {
-          totalStatusStoriesCount: list.length,
+          totalStatusStoriesCount: report.count,
           filterApplied: args.filterContactOrPhone || "none",
-          stories: list.map((s) => ({
+          bossReview: report.bossReview,
+          formattedReport: report.message,
+          stories: report.stories.map((s) => ({
             senderName: s.senderName || s.senderPhone || "Contact",
             senderPhone: s.senderPhone,
             isBossStatus: !!s.isFromMe,
+            viewed: !!s.viewed,
             type: s.type,
             caption: s.caption || "No text caption",
             aiVisualDescription: s.aiDescription || (s.type === "text" ? s.caption : "Visual status captured and viewed"),

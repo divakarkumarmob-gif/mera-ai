@@ -132,10 +132,28 @@ export class WhatsAppBossAiEngine {
 
     // Strict slash command fast-paths (only when Boss explicitly types a leading slash)
     if (
-      /^\/(?:link|next|voice|lookup|keys|keypool|pool|gsync|gstatus|gconnect|gdisconnect|gmail|expenses|upi|ytlib|places|status|health|control|daily5|human|pdf|ncert|ncertpdf|live|browse)\b/i.test(messageText.trim()) ||
+      /^\/(?:link|next|voice|lookup|keys|keypool|pool|gsync|gstatus|gconnect|gdisconnect|gmail|expenses|upi|ytlib|places|status|statuses|stories|story|wastatus|health|control|daily5|human|pdf|ncert|ncertpdf|live|browse)\b/i.test(messageText.trim()) ||
       /^(?:key\s*status|api\s*key\s*status|pool\s*status)$/i.test(messageText.trim())
     ) {
       const trimmedCmd = messageText.trim();
+      if (/^\/(?:statuses|stories|story|wastatus)\b/i.test(trimmedCmd)) {
+        const filter = trimmedCmd.replace(/^\/(?:statuses|stories|story|wastatus)\s*/i, "").trim();
+        const res = await semanticIntentEngine.executeTool(
+          "get_recent_whatsapp_statuses",
+          {
+            filterContactOrPhone: filter || undefined,
+            limit: 20,
+          },
+          {
+            channel: "whatsapp",
+            senderName,
+            chatId: replyJid,
+            isOwner: true,
+            messageKey,
+          }
+        );
+        return res?.formattedReport || "📸 WhatsApp status check complete.";
+      }
       if (/^\/(?:live|browse)\b/i.test(trimmedCmd)) {
         const query = trimmedCmd.replace(/^\/(?:live|browse)\s*/i, "").trim();
         if (!query) {
@@ -2022,7 +2040,7 @@ ${chatMediaContext}
   • YOU MUST FOCUS STRICTLY AND SOLELY ON THE MEDIA SENT DIRECTLY IN THE CHAT CONVERSATION!
   • If chat media is present in prompt context above, answer directly using it! Or call 'get_recent_chat_media' tool!
   • NEVER, UNDER ANY CIRCUMSTANCES, confuse, mix up, or substitute Boss's WhatsApp status story with a photo/file sent in chat!
-  • WhatsApp status stories must ONLY be referenced when Boss explicitly uses words like "status" or "story". If Boss sent a photo/file/voice in chat, talk ONLY about that chat media!
+  • WhatsApp status stories must ONLY be referenced when Boss explicitly uses words like "status" or "story" (e.g. "sabka status dikhao", "kiska status aaya", "mera status kaisa hai"). When Boss asks about his own status or everyone's status, call 'get_recent_whatsapp_statuses' and share what contacts posted AND give Boss warm, honest appreciation ("kaisa h / accha lag raha h") based on his visual/caption details! If Boss sent a photo/file/voice in chat, talk ONLY about that chat media!
 
 🛡️ WHATSAPP SESSION BAN HEALTH MANDATE:
 - When Boss asks about WhatsApp ban health, ban risk, session safety, or account health (e.g. "whatsapp ban health", "ban risk kitna hai", "session health kaisa hai", "account safe hai kya"):
@@ -2538,14 +2556,20 @@ This format MUST be used:
 
         if (toolName === "get_recent_whatsapp_statuses") {
           const { whatsappIntelligenceService } = await import("./whatsappIntelligenceService");
-          const list = await whatsappIntelligenceService.getRecentStatusStories(args.limit || 10, args.filterContactOrPhone);
+          const report = await whatsappIntelligenceService.getFormattedStatusesReport(
+            args.limit || 20,
+            args.filterContactOrPhone
+          );
           return {
-            totalStatusStoriesCount: list.length,
+            totalStatusStoriesCount: report.count,
             filterApplied: args.filterContactOrPhone || "none",
-            stories: list.map((s) => ({
+            bossReview: report.bossReview,
+            formattedReport: report.message,
+            stories: report.stories.map((s) => ({
               senderName: s.senderName || s.senderPhone || "Contact",
               senderPhone: s.senderPhone,
               isBossStatus: !!s.isFromMe,
+              viewed: !!s.viewed,
               type: s.type,
               caption: s.caption || "No text caption",
               aiVisualDescription: s.aiDescription || (s.type === "text" ? s.caption : "Visual status captured and viewed (photo/video)"),

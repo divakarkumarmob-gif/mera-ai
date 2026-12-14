@@ -25,6 +25,8 @@ export interface StatusStoryItem {
   caption?: string;
   aiDescription?: string;
   ocrText?: string;
+  viewed?: boolean;
+  bossReviewed?: boolean;
   buffer?: Buffer;
   timestamp: number;
   dateStr: string;
@@ -66,8 +68,11 @@ class WhatsAppIntelligenceService {
   // Live Presence Tracking Cache
   private presenceCache = new Map<string, ContactPresenceInfo>();
 
-  // WhatsApp Status (Stories) In-Memory Ring Buffer (Latest 50 stories)
+  // WhatsApp Status (Stories) In-Memory Ring Buffer (Latest 200 active 24h stories)
   private statusStories: StatusStoryItem[] = [];
+  private notifiedBossStatusIds = new Set<string>();
+  private static readonly MAX_STATUS_STORIES = 200;
+  private static readonly STATUS_TTL_MS = 24 * 60 * 60 * 1000;
   private readonly STATUS_CACHE_FILE = path.join(process.cwd(), ".cache", "whatsapp_status_stories.json");
 
   // Received Media Ring Buffer (Latest 50 received files across contacts)
@@ -85,7 +90,12 @@ class WhatsAppIntelligenceService {
         if (Array.isArray(parsed)) {
           const now = Date.now();
           // Keep stories within 24h validity window
-          this.statusStories = parsed.filter((s) => now - s.timestamp < 24 * 60 * 60 * 1000);
+          this.statusStories = parsed.filter((s) => now - s.timestamp < WhatsAppIntelligenceService.STATUS_TTL_MS);
+          for (const s of this.statusStories) {
+            if (s.bossReviewed && s.id) {
+              this.notifiedBossStatusIds.add(s.id);
+            }
+          }
           console.log(`[WhatsAppIntelligence] 📦 Loaded ${this.statusStories.length} active 24h status stories from persistent cache.`);
         }
       }
@@ -307,12 +317,33 @@ class WhatsAppIntelligenceService {
     };
   }
 
-  // ── 4. WhatsApp Status Story Ingestion & Human Viewing ──────────────────────
+  // ── 4. WhatsApp Status Story Ingestion, Viewing & Boss Status Review ──────────
 
-  public async recordStatusStory(msg: any): Promise<void> {
+  private unwrapStatusMessageContent(rawMsg: any): any {
+    if (!rawMsg) return {};
+    return (
+      rawMsg.ephemeralMessage?.message ||
+      rawMsg.viewOnceMessage?.message ||
+      rawMsg.viewOnceMessageV2?.message ||
+      rawMsg.viewOnceMessageV2Extension?.message ||
+      rawMsg
+    );
+  }
+
+  public async recordStatusStory(msg: any, options?: { fromHistorySync?: boolean }): Promise<void> {
     if (!msg || !msg.key) return;
     const remoteJid = msg.key.remoteJid;
     if (remoteJid !== "status@broadcast") return;
+
+    const rawMsgTimestamp = Number(msg.messageTimestamp || 0);
+    const postedTs =
+      rawMsgTimestamp > 0
+        ? (rawMsgTimestamp > 1e12 ? rawMsgTimestamp : rawMsgTimestamp * 1000)
+        : Date.now();
+    const now = Date.now();
+    if (now - postedTs >= WhatsAppIntelligenceService.STATUS_TTL_MS) {
+      return; // Skip expired (>24h) statuses during history sync
+    }
 
     const isFromMe = !!msg.key?.fromMe;
     const sock = (whatsappBotService as any).sock;
@@ -322,7 +353,9 @@ class WhatsAppIntelligenceService {
     const botLidClean = (sock?.user?.lid || sock?.authState?.creds?.me?.lid || "").replace(/:.*@/, "@").replace(/\D/g, "");
 
     // Extract real participant JID and alternate Phone JID from WhatsApp LID headers
-    const rawParticipant: string = msg.key.participant || (isFromMe ? (sock?.user?.id || (ownerClean ? `${ownerClean}@s.whatsapp.net` : "")) : remoteJid);
+    const rawParticipant: string =
+      msg.key.participant ||
+      (isFromMe ? (sock?.user?.id || (ownerClean ? `${ownerClean}@s.whatsapp.net` : "")) : remoteJid);
     const altPhoneJid: string | undefined =
       (msg as any).key?.participantPn ||
       (msg as any).key?.senderPn ||
@@ -340,36 +373,49 @@ class WhatsAppIntelligenceService {
 
     const isOwner =
       isFromMe ||
-      (senderPhone && (senderPhone === ownerClean || senderPhone === botUserPhone)) ||
-      (botLidClean && (senderPhone === botLidClean || rawParticipantPhone === botLidClean)) ||
-      (rawParticipantPhone && rawParticipantPhone === ownerClean);
+      Boolean(senderPhone && ownerClean && senderPhone === ownerClean) ||
+      Boolean(senderPhone && botUserPhone && senderPhone === botUserPhone && !rawParticipantPhone) ||
+      Boolean(botLidClean && (senderPhone === botLidClean || rawParticipantPhone === botLidClean)) ||
+      Boolean(rawParticipantPhone && ownerClean && rawParticipantPhone === ownerClean);
 
-    const id = msg.key.id || `status_${Date.now()}`;
+    const id = msg.key.id || `status_${postedTs}`;
 
-    let senderName = isOwner ? "Boss (DK)" : "Unknown";
-    try {
-      const { contactsService } = await import("../contactsService");
-      const savedContact = await contactsService.findContact(senderPhone);
-      if (savedContact?.name) {
-        senderName = savedContact.name;
-      } else if (msg.pushName) {
-        senderName = msg.pushName;
+    let senderName = isOwner ? "Boss (DK)" : senderPhone ? `+${senderPhone}` : "Contact";
+    if (!isOwner) {
+      try {
+        const { contactsService } = await import("../contactsService");
+        const savedContact = senderPhone ? await contactsService.findContact(senderPhone) : null;
+        if (
+          savedContact?.name &&
+          savedContact.name.replace(/\D/g, "") !== senderPhone &&
+          !/^\+?\d+$/.test(savedContact.name.trim())
+        ) {
+          senderName = savedContact.name;
+        } else if (msg.pushName && String(msg.pushName).trim()) {
+          senderName = String(msg.pushName).trim();
+        } else if (savedContact?.name) {
+          senderName = savedContact.name;
+        }
+      } catch {
+        if (msg.pushName && String(msg.pushName).trim()) {
+          senderName = String(msg.pushName).trim();
+        }
       }
-    } catch {}
+    }
 
-    const isImage = !!msg.message?.imageMessage;
-    const isVideo = !!msg.message?.videoMessage;
-    const isText = !!msg.message?.extendedTextMessage || !!msg.message?.conversation;
+    const content = this.unwrapStatusMessageContent(msg.message);
+    const isImage = !!content?.imageMessage;
+    const isVideo = !!content?.videoMessage;
 
     const type: "image" | "video" | "text" = isVideo ? "video" : isImage ? "image" : "text";
     const caption =
-      msg.message?.imageMessage?.caption ||
-      msg.message?.videoMessage?.caption ||
-      msg.message?.extendedTextMessage?.text ||
-      msg.message?.conversation ||
+      content?.imageMessage?.caption ||
+      content?.videoMessage?.caption ||
+      content?.extendedTextMessage?.text ||
+      content?.conversation ||
       "";
 
-    const now = Date.now();
+    const existing = this.statusStories.find((s) => s.id === id);
     const item: StatusStoryItem = {
       id,
       senderPhone,
@@ -377,20 +423,55 @@ class WhatsAppIntelligenceService {
       senderName,
       isFromMe: !!isOwner,
       type,
-      caption: caption.trim() || undefined,
-      timestamp: now,
-      dateStr: new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      caption: caption.trim() || existing?.caption || undefined,
+      aiDescription: existing?.aiDescription,
+      ocrText: existing?.ocrText,
+      viewed: existing?.viewed || false,
+      bossReviewed: existing?.bossReviewed || this.notifiedBossStatusIds.has(id),
+      buffer: existing?.buffer,
+      timestamp: postedTs,
+      dateStr: new Date(postedTs).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
       mediaKey: msg,
     };
 
-    this.statusStories = this.statusStories.filter((s) => s.id !== id);
+    // Prune expired (>24h) and keep up to MAX_STATUS_STORIES (200) active stories across all contacts
+    this.statusStories = this.statusStories.filter(
+      (s) => s.id !== id && now - s.timestamp < WhatsAppIntelligenceService.STATUS_TTL_MS
+    );
     this.statusStories.unshift(item);
-    if (this.statusStories.length > 50) this.statusStories.pop();
+    if (this.statusStories.length > WhatsAppIntelligenceService.MAX_STATUS_STORIES) {
+      this.statusStories.length = WhatsAppIntelligenceService.MAX_STATUS_STORIES;
+    }
     this.saveCachedStories();
 
-    console.log(`[WhatsAppIntelligence] 📸 Status captured from ${senderName} (+${senderPhone}) [${type}]: ${caption.slice(0, 30)}`);
+    console.log(`[WhatsAppIntelligence] 📸 Status captured from ${senderName} (+${senderPhone}) [${type}]: ${caption.slice(0, 40)}`);
 
-    // ── Asynchronous AI Vision Analysis on Image / Video Statuses ──
+    // ── Mark EVERY live contact & Boss status as Viewed ("sab ka status dekh sake") ──
+    if (!isFromMe && !options?.fromHistorySync && !item.viewed && sock && whatsappBotService.isSocketConnected() && msg.key?.id) {
+      const delayMs = isOwner
+        ? humanBotFirewallService.gaussianRandom(5500, 1200, 3500, 8500)
+        : humanBotFirewallService.gaussianRandom(12000, 3500, 6000, 20000);
+      setTimeout(async () => {
+        try {
+          if (sock && whatsappBotService.isSocketConnected() && msg.key) {
+            await sock.readMessages([
+              {
+                remoteJid: "status@broadcast",
+                id: msg.key.id,
+                participant: msg.key.participant || senderJid,
+              },
+            ]);
+            item.viewed = true;
+            this.saveCachedStories();
+            console.log(`[WhatsAppIntelligence] 👁️ Friday viewed status from ${senderName} (+${senderPhone}).`);
+          }
+        } catch (viewErr) {
+          console.warn("[WhatsAppIntelligence] Notice marking status viewed:", viewErr);
+        }
+      }, delayMs);
+    }
+
+    // ── Asynchronous AI Vision Analysis on Image / Video Statuses + Boss Review ──
     if (isImage || isVideo) {
       (async () => {
         try {
@@ -402,8 +483,8 @@ class WhatsAppIntelligenceService {
               item.buffer = buffer;
               const { visionMemoryService } = await import("../visionMemoryService");
               const mimeType = isVideo
-                ? (msg.message?.videoMessage?.mimetype || "video/mp4")
-                : (msg.message?.imageMessage?.mimetype || "image/jpeg");
+                ? (content?.videoMessage?.mimetype || "video/mp4")
+                : (content?.imageMessage?.mimetype || "image/jpeg");
               const visionRes = await visionMemoryService.processIncomingMedia(
                 buffer,
                 mimeType,
@@ -422,69 +503,212 @@ class WhatsAppIntelligenceService {
           }
         } catch (visionErr) {
           console.warn("[WhatsAppIntelligence] Error downloading/analyzing status media:", visionErr);
+        } finally {
+          if (isOwner && !options?.fromHistorySync) {
+            await this.notifyBossAboutBossStatus(item).catch(() => {});
+          }
         }
       })();
+    } else if (isOwner && !options?.fromHistorySync) {
+      // Text status posted by Boss -> proactively appreciate & review!
+      setTimeout(() => {
+        this.notifyBossAboutBossStatus(item).catch(() => {});
+      }, 3000);
     }
-
-    // ── Human Status Viewing & "Viewed by Friday" Registration ──
-    // Mark status as viewed with Gaussian human delay (12s to 45s natural pause before opening status)
-    try {
-      const { contactsService } = await import("../contactsService");
-      const savedContact = await contactsService.findContact(senderPhone);
-
-      // 85% probability for saved/owner, 35% natural random curiosity for unsaved numbers
-      const shouldView = savedContact || isOwner || Math.random() < 0.35;
-
-      if (shouldView && !isFromMe) {
-        // Gaussian Human Status Viewing Delay (mean: 24s, std: 6s, min: 12s, max: 48s)
-        const delayMs = humanBotFirewallService.gaussianRandom(24000, 6000, 12000, 48000);
-        setTimeout(async () => {
-          try {
-            if (sock && whatsappBotService.isSocketConnected() && msg.key) {
-              await sock.readMessages([
-                {
-                  remoteJid: "status@broadcast",
-                  id: msg.key.id,
-                  participant: msg.key.participant || senderJid,
-                },
-              ]);
-              console.log(`[WhatsAppIntelligence] 👁️ Friday viewed status from ${senderName} (+${senderPhone}) (Visible in viewer list after ${Math.round(delayMs / 1000)}s Gaussian delay).`);
-            }
-          } catch (viewErr) {
-            console.warn("[WhatsAppIntelligence] Notice marking status viewed:", viewErr);
-          }
-        }, delayMs);
-      }
-    } catch {}
   }
 
-  public async getRecentStatusStories(limit = 10, filterContactOrPhone?: string): Promise<StatusStoryItem[]> {
+  /**
+   * Generates a genuine, warm Hinglish feedback & honest appreciation for a WhatsApp Status
+   * (especially Boss's status: tells Boss how it looks, vibe, caption/visual quality).
+   */
+  public async generateStatusReviewText(item: StatusStoryItem): Promise<string> {
+    const typeLabel = item.type === "video" ? "video" : item.type === "image" ? "photo" : "text";
+    const visualContext = [
+      item.caption ? `Caption/Text: "${item.caption}"` : "",
+      item.aiDescription ? `Visual Analysis: ${item.aiDescription}` : "",
+      item.ocrText ? `Text visible in media: "${item.ocrText}"` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    try {
+      const { geminiKeyPoolService, DEFAULT_GEMINI_MODEL_CHAIN } = await import("../geminiKeyPoolService");
+      if (geminiKeyPoolService.hasAvailableKey()) {
+        const prompt = `You are FRIDAY, Boss DK's loyal, observant, warm personal assistant.
+Boss DK just posted a ${typeLabel} WhatsApp Status!
+Details:
+${visualContext || "No caption — aesthetic media status"}
+
+Task: Give Boss DK a short, genuine, natural Hinglish WhatsApp message telling him you saw his new status and how it is ("kaise h / accha h").
+Rules:
+1. Mention specific details from the caption or visual analysis so Boss knows you genuinely saw it.
+2. Give warm appreciation + 1 natural observation/tip (if helpful) without sounding robotic or over-long.
+3. Keep it 2-4 concise, natural Hinglish lines with suitable emojis.`;
+
+        const aiReview = await geminiKeyPoolService.executeWithRetry<string>(
+          async (ai) => {
+            for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
+              try {
+                const resp = await ai.models.generateContent({
+                  model,
+                  contents: prompt,
+                  config: { temperature: 0.7 },
+                });
+                const t = resp.text?.trim();
+                if (t && t.length > 15) return t;
+              } catch {}
+            }
+            return "";
+          },
+          { priority: "background", taskName: "BossStatusReview" }
+        );
+        if (aiReview && typeof aiReview === "string" && aiReview.trim().length > 15) {
+          return aiReview.trim();
+        }
+      }
+    } catch {}
+
+    // Crisp, observant deterministic fallback when AI keys are offline/unavailable
+    const parts: string[] = [`✨ *Boss, aapka naya WhatsApp ${typeLabel} status dekha!*`];
+    if (item.aiDescription) {
+      parts.push(`👀 *Scene:* ${item.aiDescription.slice(0, 220)}`);
+    }
+    if (item.caption) {
+      parts.push(`💬 *Line/Caption:* "${item.caption.slice(0, 140)}"`);
+    }
+    parts.push(`🔥 *Review:* Bahut hi accha aur classy lag raha hai Boss — vibe ekdam solid aur impressive hai!`);
+    return parts.join("\n");
+  }
+
+  /**
+   * Proactively notifies Boss on WhatsApp once per new Boss status with an honest appreciation review.
+   */
+  public async notifyBossAboutBossStatus(item: StatusStoryItem): Promise<{ sent: boolean; review?: string }> {
+    if (!item || !item.isFromMe || !item.id) return { sent: false };
+    if (item.bossReviewed || this.notifiedBossStatusIds.has(item.id)) {
+      return { sent: false };
+    }
+
+    this.notifiedBossStatusIds.add(item.id);
+    item.bossReviewed = true;
+    this.saveCachedStories();
+
+    const review = await this.generateStatusReviewText(item);
+    const ownerClean = (process.env.OWNER_WHATSAPP_NUMBER || process.env.BOSS_WHATSAPP_NUMBER || "").replace(/\D/g, "");
+    const targetJid = ownerClean
+      ? `${ownerClean}@s.whatsapp.net`
+      : item.senderJid && item.senderJid.includes("@") && item.senderJid !== "status@broadcast"
+      ? item.senderJid
+      : item.senderPhone
+      ? `${item.senderPhone}@s.whatsapp.net`
+      : "";
+
+    if (!targetJid) return { sent: false, review };
+
+    try {
+      if (whatsappBotService.isSocketConnected()) {
+        await whatsappBotService.sendHumanLikeMessage(targetJid, review);
+        console.log(`[WhatsAppIntelligence] 💬 Proactively sent Boss status review to ${targetJid}`);
+        return { sent: true, review };
+      }
+    } catch (e) {
+      console.warn("[WhatsAppIntelligence] Notice sending Boss status review:", e);
+    }
+
+    return { sent: false, review };
+  }
+
+  public async getRecentStatusStories(limit = 20, filterContactOrPhone?: string): Promise<StatusStoryItem[]> {
+    const now = Date.now();
+    this.statusStories = this.statusStories.filter(
+      (s) => now - s.timestamp < WhatsAppIntelligenceService.STATUS_TTL_MS
+    );
+
     let list = this.statusStories;
     if (filterContactOrPhone && filterContactOrPhone.trim()) {
       const q = filterContactOrPhone.trim().toLowerCase();
-      const cleanDigits = q.replace(/\D/g, "");
-      const isMeQuery = ["me", "mera", "meri", "my", "mine", "boss", "dk", "apna", "self"].includes(q);
+      const isAllQuery = ["all", "sab", "sabka", "sabhi", "everyone", "any", "recent"].includes(q);
+      if (!isAllQuery) {
+        const cleanDigits = q.replace(/\D/g, "");
+        const isMeQuery = ["me", "mera", "meri", "my", "mine", "boss", "dk", "apna", "self"].includes(q);
 
-      if (isMeQuery) {
-        const ownerClean = (process.env.OWNER_WHATSAPP_NUMBER || process.env.BOSS_WHATSAPP_NUMBER || "").replace(/\D/g, "");
-        list = list.filter((s) => s.isFromMe || (ownerClean && s.senderPhone === ownerClean));
-      } else {
-        let resolvedPhone = cleanDigits;
-        try {
-          const { contactsService } = await import("../contactsService");
-          const found = await contactsService.findContact(filterContactOrPhone);
-          if (found?.phone) resolvedPhone = found.phone.replace(/\D/g, "");
-        } catch {}
+        if (isMeQuery) {
+          const ownerClean = (process.env.OWNER_WHATSAPP_NUMBER || process.env.BOSS_WHATSAPP_NUMBER || "").replace(/\D/g, "");
+          list = list.filter((s) => s.isFromMe || (ownerClean && s.senderPhone === ownerClean));
+        } else {
+          let resolvedPhone = cleanDigits;
+          try {
+            const { contactsService } = await import("../contactsService");
+            const found = await contactsService.findContact(filterContactOrPhone);
+            if (found?.phone) resolvedPhone = found.phone.replace(/\D/g, "");
+          } catch {}
 
-        list = list.filter((s) => {
-          if (resolvedPhone && s.senderPhone.includes(resolvedPhone)) return true;
-          if (s.senderName && s.senderName.toLowerCase().includes(q)) return true;
-          if (s.caption && s.caption.toLowerCase().includes(q)) return true;
-          return false;
-        });
+          list = list.filter((s) => {
+            if (resolvedPhone && s.senderPhone.includes(resolvedPhone)) return true;
+            if (s.senderName && s.senderName.toLowerCase().includes(q)) return true;
+            if (s.caption && s.caption.toLowerCase().includes(q)) return true;
+            if (s.aiDescription && s.aiDescription.toLowerCase().includes(q)) return true;
+            return false;
+          });
+        }
       }
     }
     return list.slice(0, limit);
+  }
+
+  /**
+   * Builds a readable summary report of all active 24h WhatsApp statuses (contacts + Boss),
+   * including a direct quality review whenever Boss's status is present.
+   */
+  public async getFormattedStatusesReport(
+    limit = 20,
+    filterContactOrPhone?: string
+  ): Promise<{ success: boolean; count: number; stories: StatusStoryItem[]; bossReview?: string; message: string }> {
+    const stories = await this.getRecentStatusStories(limit, filterContactOrPhone);
+    if (!stories.length) {
+      return {
+        success: true,
+        count: 0,
+        stories: [],
+        message: filterContactOrPhone
+          ? `📭 "${filterContactOrPhone}" ka koi active 24h WhatsApp status abhi capture nahi hua hai.`
+          : "📭 Abhi tak pichhle 24 hours me kisi ka WhatsApp status receive nahi hua hai. Jaise hi koi contact ya Boss status lagayega, Friday automatic dekh legi!",
+      };
+    }
+
+    const latestBossStatus = stories.find((s) => s.isFromMe);
+    let bossReview: string | undefined;
+    if (latestBossStatus) {
+      bossReview = await this.generateStatusReviewText(latestBossStatus);
+    }
+
+    const lines: string[] = [
+      `📸 *Active 24h WhatsApp Statuses (${stories.length}):*`,
+      "",
+    ];
+
+    for (const s of stories.slice(0, 15)) {
+      const icon = s.type === "video" ? "🎬" : s.type === "image" ? "🖼️" : "📝";
+      const tag = s.isFromMe ? "👑 Boss (DK)" : `👤 ${s.senderName || `+${s.senderPhone}`}`;
+      const viewBadge = s.viewed ? "👁️ Viewed" : s.isFromMe ? "⭐ Own" : "📥 Captured";
+      const detail = [s.caption ? `"${s.caption.slice(0, 120)}"` : "", s.aiDescription ? s.aiDescription.slice(0, 150) : ""]
+        .filter(Boolean)
+        .join(" — ");
+      lines.push(`${icon} *${tag}* [${viewBadge}] _(${s.dateStr})_`);
+      if (detail) lines.push(`   ${detail}`);
+    }
+
+    if (bossReview) {
+      lines.push("", "━━━━━━━━━━━━━━━━━━━━━━", bossReview);
+    }
+
+    return {
+      success: true,
+      count: stories.length,
+      stories,
+      bossReview,
+      message: lines.join("\n").trim(),
+    };
   }
 
   // ── 5. Received Media Ingestion Vault ───────────────────────────────────────

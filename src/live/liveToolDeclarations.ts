@@ -4344,6 +4344,24 @@ const rawFunctionDeclarations: any[] = [
       },
       "required": ["query"]
     }
+  },
+  {
+    "name": "get_recent_whatsapp_statuses",
+    "description": "View ALL contacts' and Boss's 24-hour WhatsApp status stories (photos, videos, captions, AI visual descriptions) and review how Boss's own WhatsApp status looks.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "filterContactOrPhone": {
+          "type": "STRING",
+          "description": "Optional contact name, phone number, or 'me'/'boss' to check Boss's own status"
+        },
+        "limit": {
+          "type": "NUMBER",
+          "description": "Maximum number of statuses to return (default 20)"
+        }
+      },
+      "required": []
+    }
   }
 ];
 

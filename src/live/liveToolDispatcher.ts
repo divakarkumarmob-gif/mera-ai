@@ -3530,6 +3530,22 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                   } catch (e: any) {
                     result = { success: false, message: `Chromium live research failed: ${e?.message || e}` };
                   }
+                } else if (call.name === "get_recent_whatsapp_statuses") {
+                  try {
+                    const { whatsappIntelligenceService } = await import("../services/whatsapp/whatsappIntelligenceService");
+                    const report = await whatsappIntelligenceService.getFormattedStatusesReport(
+                      call.args?.limit ? Number(call.args.limit) : 20,
+                      call.args?.filterContactOrPhone ? String(call.args.filterContactOrPhone) : undefined
+                    );
+                    result = {
+                      success: report.success,
+                      count: report.count,
+                      bossReview: report.bossReview,
+                      message: report.message,
+                    };
+                  } catch (e: any) {
+                    result = { success: false, message: `WhatsApp statuses fetch failed: ${e?.message || e}` };
+                  }
                 }
 
   } catch (err: any) {

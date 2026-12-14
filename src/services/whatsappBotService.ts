@@ -983,6 +983,13 @@ class WhatsAppBotService {
           for (const m of messages) {
             try {
               const remoteJid = m.key?.remoteJid || "";
+              if (remoteJid === "status@broadcast") {
+                try {
+                  const { whatsappIntelligenceService } = await import("./whatsapp/whatsappIntelligenceService");
+                  whatsappIntelligenceService.recordStatusStory(m, { fromHistorySync: true }).catch(() => {});
+                } catch {}
+                continue;
+              }
               if (!remoteJid || remoteJid.includes("broadcast")) continue;
               const text = this.extractMessageText(m);
               if (!text) continue;
@@ -3381,6 +3388,7 @@ class WhatsAppBotService {
 • \`/pdf <topic/text>\` ➔ Kisi bhi topic, notes ya quoted message se turant PDF (.pdf) banakar chat me bhejein!
 • \`/ncert <class subject ch page>\` / \`/ncertpdf <class subject ch>\` ➔ Bharat ki sabhi NCERT books (Class 1–12) ki full-page jankari & official PDF!
 • \`/live <topic/url>\` ➔ Stealth Chromium se live search + website open karke accurate summary (cricket score, news, prices, kuch bhi)!
+• \`/statuses\` / \`/statuses me\` ➔ Sabhi contacts aur Boss ke 24h WhatsApp status dekhein + Boss ke status ka honest review paayein!
 • \`@summary\` / \`@catchup\` ➔ Current chat ya group ki complete summary.
 • \`@digest\` ➔ Personal catchup digest.
 • \`@web <url>\` ➔ Kisi bhi website/link ka instant executive summary.
