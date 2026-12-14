@@ -132,10 +132,31 @@ export class WhatsAppBossAiEngine {
 
     // Strict slash command fast-paths (only when Boss explicitly types a leading slash)
     if (
-      /^\/(?:link|next|voice|lookup|keys|keypool|pool|gsync|gstatus|gconnect|gdisconnect|gmail|expenses|upi|ytlib|places|status|health|control|daily5|human|pdf|ncert|ncertpdf)\b/i.test(messageText.trim()) ||
+      /^\/(?:link|next|voice|lookup|keys|keypool|pool|gsync|gstatus|gconnect|gdisconnect|gmail|expenses|upi|ytlib|places|status|health|control|daily5|human|pdf|ncert|ncertpdf|live|browse)\b/i.test(messageText.trim()) ||
       /^(?:key\s*status|api\s*key\s*status|pool\s*status)$/i.test(messageText.trim())
     ) {
       const trimmedCmd = messageText.trim();
+      if (/^\/(?:live|browse)\b/i.test(trimmedCmd)) {
+        const query = trimmedCmd.replace(/^\/(?:live|browse)\s*/i, "").trim();
+        if (!query) {
+          return `🌐 *Live Chromium Web Research:*\nUse: \`/live India vs Australia score\`, \`/live nifty 50 price today\`, ya \`/browse https://www.cricbuzz.com\``;
+        }
+        const { whatsappBotService } = await import("../whatsappBotService");
+        const res = await semanticIntentEngine.executeTool(
+          "chromium_live_web_research",
+          { query },
+          {
+            channel: "whatsapp",
+            senderName,
+            chatId: replyJid,
+            isOwner: true,
+            messageKey,
+            sendPhotoFn: (target, img, caption, key) =>
+              whatsappBotService.sendPhotoMessage(target, img, caption, key),
+          }
+        );
+        return res?.message || "🌐 Live Chromium research complete.";
+      }
       if (/^\/(?:ncertpdf|ncert)\b/i.test(trimmedCmd)) {
         const wantPdf = /^\/ncertpdf\b/i.test(trimmedCmd);
         const query = trimmedCmd.replace(/^\/(?:ncertpdf|ncert)\s*/i, "").trim();
@@ -585,8 +606,8 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
           properties: {
             action: {
               type: "STRING",
-              enum: ["browse", "google_search", "ecommerce_lookup", "screenshot"],
-              description: "Action: 'browse' (open any URL), 'google_search' (search Google), 'ecommerce_lookup' (search Amazon/Flipkart), 'screenshot' (capture page image)"
+              enum: ["browse", "google_search", "live_research", "ecommerce_lookup", "screenshot"],
+              description: "Action: 'browse' (open any URL), 'google_search' (search Google), 'live_research' (search + open top website in Chromium & summarize live facts), 'ecommerce_lookup' (search Amazon/Flipkart), 'screenshot' (capture page image)"
             },
             urlOrQuery: {
               type: "STRING",
@@ -2008,8 +2029,10 @@ ${chatMediaContext}
   • Call 'get_whatsapp_session_ban_health' immediately and provide the comprehensive health report to Boss!
 
 🌐 CUSTOM HUMAN CHROME BROWSER MANDATE:
-- When Boss asks to browse the web, search Google, check e-commerce products (Amazon/Flipkart), read articles, or inspect websites (e.g. "Amazon par search karo...", "Google par search karke dekho", "is website par kya hai", "page ka screenshot do"):
-  • IMMEDIATELY call 'human_browser_action' with the appropriate action ('browse', 'google_search', 'ecommerce_lookup', or 'screenshot')!
+- Whenever Boss asks for ANY live / real-time information from the internet (e.g. live cricket score, stock/gold price, breaking news, election updates, weather, exam result, or "is website se live check karo"):
+  • IMMEDIATELY call 'chromium_live_web_research' so Stealth Chromium searches, opens the authoritative website, extracts the live page text, and summarizes it with source URL!
+- When Boss asks to browse a specific URL, check e-commerce products (Amazon/Flipkart), read articles, or capture a page screenshot (e.g. "Amazon par search karo...", "Google par search karke dekho", "is website par kya hai", "page ka screenshot do"):
+  • IMMEDIATELY call 'human_browser_action' with the appropriate action ('browse', 'google_search', 'live_research', 'ecommerce_lookup', or 'screenshot')!
   • If Boss requests a visual look or screenshot, set takeScreenshot: true so Friday sends the screenshot photo to Boss!
 
 COMMUNICATION STYLE:
@@ -2559,6 +2582,15 @@ This format MUST be used:
                 await sendPhotoFn(replyJid, res.screenshotBuffer, fullCaption, messageKey);
               } catch {}
             }
+          } else if (action === "live_research") {
+            res = await humanBrowserService.searchAndSummarizeLiveWebsite(query, {
+              takeScreenshot: !!args.takeScreenshot,
+            });
+            if (res.success && res.screenshotBuffer && args.takeScreenshot && sendPhotoFn && replyJid) {
+              try {
+                await sendPhotoFn(replyJid, res.screenshotBuffer, `🌐 *Live Chromium:* ${res.title || res.openedUrl || query}`, messageKey);
+              } catch {}
+            }
           } else if (action === "ecommerce_lookup") {
             res = await humanBrowserService.inspectEcommerceProduct(query);
           } else if (action === "screenshot") {
@@ -2784,14 +2816,16 @@ This format MUST be used:
           return { success: res.success, message: res.message, articles: res.articles?.slice(0, count) };
         }
         if (toolName === "get_cricket_scores") {
-          const { publicApisService } = await import("../publicApisService");
+          const { humanBrowserService } = await import("../humanBrowserService");
           const query = args.teamOrQuery || "";
-          if (/\b(?:upcoming|schedule|fixture|series)\b/i.test(query)) {
-            const upRes = await publicApisService.getUpcomingCricketMatches(query);
-            return { success: true, message: upRes.message, matches: upRes.matches };
-          }
-          const cricket = await publicApisService.getCricketScores(query);
-          return { success: true, message: cricket || "Live cricket score abhi available nahi hai." };
+          const cricketRes = await humanBrowserService.getLiveCricketScoreWithChromiumFallback(query);
+          return {
+            success: cricketRes.success,
+            source: cricketRes.source,
+            openedUrl: cricketRes.openedUrl,
+            matches: cricketRes.matches,
+            message: cricketRes.message,
+          };
         }
         if (toolName === "get_train_live_status") {
           const { railRadarService } = await import("../railRadarService");

@@ -93,4 +93,42 @@ describe("WhatsApp Multi-Message Batch Read & 3-5 Min Online Presence", () => {
 
     sleepSpy.mockRestore();
   });
+
+  it("replies quickly without 10-15s offline stall while ALWAYS showing 2-3s of composing (typing...) first", async () => {
+    const events: Array<{ event: string; atMs: number }> = [];
+    const mockSock = {
+      sendPresenceUpdate: async (status: string) => {
+        events.push({ event: `presence:${status}`, atMs: Date.now() });
+      },
+      readMessages: async () => {
+        events.push({ event: "readMessages", atMs: Date.now() });
+      },
+    };
+
+    const startTime = Date.now();
+    const typingPromise = humanBotFirewallService.simulateWhatsAppHumanTyping(
+      mockSock,
+      "919315570187@s.whatsapp.net",
+      [{ id: "fast-1" }],
+      "Live cricket score batao",
+      "Ji Boss! India 245/3 (38.2 ov) par khel raha hai."
+    );
+
+    // Advance fake timers enough for fast read + 2-3s composing -> paused
+    await vi.advanceTimersByTimeAsync(4000);
+    await typingPromise;
+
+    const composingEvt = events.find((e) => e.event === "presence:composing");
+    const pausedEvt = events.find((e) => e.event === "presence:paused");
+    expect(composingEvt).toBeDefined();
+    expect(pausedEvt).toBeDefined();
+
+    // Composing must start almost immediately (< 500ms, no 10-15s offline sleep!)
+    expect(composingEvt!.atMs - startTime).toBeLessThan(500);
+
+    // Visible "typing..." duration must be strictly 2s - 3s (2000ms - 3000ms)
+    const visibleTypingDuration = pausedEvt!.atMs - composingEvt!.atMs;
+    expect(visibleTypingDuration).toBeGreaterThanOrEqual(HumanBotFirewallService.WHATSAPP_TYPING_MIN_MS);
+    expect(visibleTypingDuration).toBeLessThanOrEqual(HumanBotFirewallService.WHATSAPP_TYPING_MAX_MS);
+  });
 });

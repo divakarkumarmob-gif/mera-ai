@@ -42,7 +42,7 @@ export interface BrowseOptions {
   customHeaders?: Record<string, string>;
 }
 
-class HumanBrowserService {
+export class HumanBrowserService {
   private browser: Browser | null = null;
   private isLaunching = false;
   private readonly PROFILE_DIR = path.join(process.cwd(), ".cache", "friday_chrome_profile");
@@ -1059,6 +1059,509 @@ STRICT RULES:
       return { success: true, buffer: res.screenshotBuffer, title: res.title };
     }
     return { success: false, error: res.error || "Could not capture screenshot." };
+  }
+
+  /**
+   * Strict SSRF guard for automated Chromium browsing:
+   * allows only public HTTP/HTTPS hosts and blocks localhost, loopback, private LAN, and link-local/metadata IPs.
+   */
+  public static isSafePublicHttpUrl(rawUrl: string): boolean {
+    if (!rawUrl || typeof rawUrl !== "string") return false;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return false;
+    }
+
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (!host) return false;
+
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host === "0.0.0.0" ||
+      host === "::" ||
+      host === "::1"
+    ) {
+      return false;
+    }
+
+    // Check IPv6 private/link-local/mapped IPv4 ranges
+    if (host.includes(":")) {
+      const normalized = host.toLowerCase();
+      if (
+        normalized.startsWith("fe80:") ||
+        normalized.startsWith("fc") ||
+        normalized.startsWith("fd") ||
+        normalized.startsWith("::ffff:")
+      ) {
+        return false;
+      }
+    }
+
+    // Check IPv4 dotted-quad loopback, private, CGNAT, and metadata ranges
+    const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+      const [a, b, c, d] = ipv4Match.slice(1).map((n) => Number(n));
+      if ([a, b, c, d].some((oct) => oct < 0 || oct > 255)) return false;
+      if (a === 0 || a === 10 || a === 127) return false;
+      if (a === 169 && b === 254) return false; // Link-local & cloud metadata (169.254.169.254)
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT
+      if (a >= 224) return false; // Multicast / reserved
+    }
+
+    // Require a valid-looking TLD or public IPv6; reject bare single-label intranet hostnames
+    if (!ipv4Match && !host.includes(":") && !host.includes(".")) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Scores and returns candidate public website URLs in priority order for a live research query.
+   */
+  public static rankCandidateWebsiteUrls(
+    query: string,
+    organicResults: Array<{ title?: string; snippet?: string; link?: string }>
+  ): string[] {
+    if (!Array.isArray(organicResults) || !organicResults.length) return [];
+
+    const q = String(query || "").toLowerCase();
+    const queryTokens = q
+      .split(/\s+/)
+      .map((t) => t.replace(/[^a-z0-9]/g, ""))
+      .filter((t) => t.length >= 3);
+
+    const isCricket = /\b(cricket|ipl|score|match|wicket|overs|test|odi|t20|cricbuzz|espncricinfo|ind vs|india vs)\b/i.test(q);
+    const isFinance = /\b(stock|share|price|nifty|sensex|ipo|nasdaq|bitcoin|btc|eth|crypto|usd|inr|gold|silver)\b/i.test(q);
+    const isWeather = /\b(weather|temperature|rain|forecast|aqi|humidity|mausam)\b/i.test(q);
+    const isNews = /\b(news|latest|today|breaking|update|live|election|result|result)\b/i.test(q);
+
+    const scored: Array<{ url: string; score: number }> = [];
+    const seenUrls = new Set<string>();
+
+    for (let idx = 0; idx < organicResults.length; idx++) {
+      const item = organicResults[idx];
+      const rawUrl = String(item?.link || "").trim();
+      if (!rawUrl || seenUrls.has(rawUrl) || !HumanBrowserService.isSafePublicHttpUrl(rawUrl)) {
+        continue;
+      }
+
+      let host = "";
+      let pathname = "";
+      try {
+        const parsed = new URL(rawUrl);
+        host = parsed.hostname.toLowerCase();
+        pathname = parsed.pathname.toLowerCase();
+      } catch {
+        continue;
+      }
+
+      // Skip search engine pages, ad redirectors, and social login gates
+      if (
+        /(^|\.)google\./i.test(host) ||
+        /(^|\.)bing\.com$/i.test(host) ||
+        /(^|\.)duckduckgo\.com$/i.test(host) ||
+        /(^|\.)gstatic\.com$/i.test(host) ||
+        (/youtube\.com$/i.test(host) && !/\byoutube|video\b/i.test(q))
+      ) {
+        continue;
+      }
+
+      seenUrls.add(rawUrl);
+      // Base score preserves top search engine ranking slightly
+      let score = Math.max(1, 15 - idx * 2);
+
+      if (isCricket) {
+        if (/cricbuzz\.com|espncricinfo\.com|icc-cricket\.com|bcci\.tv/.test(host)) score += 60;
+        else if (/sportskeeda\.com|crex\.live|ndtv\.com|hindustantimes\.com|indianexpress\.com/.test(host)) score += 35;
+      }
+      if (isFinance) {
+        if (/moneycontrol\.com|nseindia\.com|bseindia\.com|screener\.in|finance\.yahoo\.com|investing\.com|coinmarketcap\.com/.test(host)) {
+          score += 55;
+        } else if (/groww\.in|livemint\.com|economictimes\.indiatimes\.com/.test(host)) {
+          score += 35;
+        }
+      }
+      if (isWeather) {
+        if (/accuweather\.com|weather\.com|mausam\.imd\.gov\.in|aqi\.in/.test(host)) score += 50;
+      }
+      if (isNews) {
+        if (/reuters\.com|bbc\.com|apnews\.com|thehindu\.com|indianexpress\.com|ndtv\.com|livemint\.com/.test(host)) score += 35;
+      }
+
+      if (/wikipedia\.org|\.gov\.in$|\.edu$/.test(host)) score += 15;
+      if (/\/(login|signin|signup|register|subscribe)/.test(pathname)) score -= 40;
+
+      const haystack = `${item?.title || ""} ${item?.snippet || ""} ${rawUrl}`.toLowerCase();
+      for (const tok of queryTokens) {
+        if (haystack.includes(tok)) score += 4;
+      }
+
+      scored.push({ url: rawUrl, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((s) => s.url);
+  }
+
+  /**
+   * Picks the single highest-scoring safe public website URL from organic search results.
+   */
+  public static pickBestWebsiteUrl(
+    query: string,
+    organicResults: Array<{ title?: string; snippet?: string; link?: string }>
+  ): string | null {
+    return HumanBrowserService.rankCandidateWebsiteUrls(query, organicResults)[0] || null;
+  }
+
+  private buildDeterministicLiveSummary(
+    query: string,
+    openedUrl: string | undefined,
+    openedTitle: string | undefined,
+    pageText: string,
+    directAnswer: string,
+    organicResults: Array<{ title?: string; snippet?: string; link?: string }>
+  ): string {
+    const lines: string[] = [];
+    if (openedUrl) {
+      let domain = openedUrl;
+      try {
+        domain = new URL(openedUrl).hostname.replace(/^www\./, "");
+      } catch {}
+      lines.push(`🌐 *Live Chromium Website Check (${domain})*`);
+      if (openedTitle) lines.push(`📌 *${openedTitle}*`);
+    } else {
+      lines.push(`🌐 *Live Chromium Search Summary*`);
+    }
+
+    if (directAnswer) {
+      lines.push(`\n⚡ *Direct Highlight:*\n${directAnswer.slice(0, 400)}`);
+    }
+
+    if (pageText && pageText.trim().length > 40) {
+      const compactText = pageText
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 950);
+      lines.push(`\n📄 *Website Live Data:*\n${compactText}${pageText.length > 950 ? "..." : ""}`);
+    } else if (organicResults.length > 0) {
+      lines.push(`\n🔎 *Top Verified Results for "${query}":*`);
+      for (const src of organicResults.slice(0, 3)) {
+        if (src.title || src.snippet) {
+          lines.push(`• *${src.title || "Result"}*: ${(src.snippet || "").slice(0, 220)}`);
+        }
+      }
+    }
+
+    if (openedUrl) {
+      lines.push(`\n🔗 *Source:* ${openedUrl}`);
+    }
+    return lines.join("\n").trim();
+  }
+
+  /**
+   * Autonomous Chromium Live Web Research:
+   * 1. Searches the web via Stealth Chromium (with DuckDuckGo/Jina fallback if Google blocks).
+   * 2. Picks and validates the highest-relevance authoritative public website (SSRF-safe).
+   * 3. Navigates Chromium directly to that website and extracts live DOM text (+ optional screenshot).
+   * 4. Summarizes the live extracted facts cleanly in crisp Hinglish/English with exact source URL.
+   */
+  public async searchAndSummarizeLiveWebsite(
+    query: string,
+    options: { takeScreenshot?: boolean; maxSitesToTry?: number } = {}
+  ): Promise<BrowserActionResult & { openedUrl?: string; sources?: string[] }> {
+    const cleanQuery = this.sanitizeSearchQuery(query);
+    if (!cleanQuery) {
+      return {
+        success: false,
+        error: "Live research ke liye clear query ya URL dein.",
+      };
+    }
+
+    console.log(`[HumanBrowser] 🌐 Live Chromium Research started for: "${cleanQuery}"`);
+
+    // Direct safe URL mode: if Boss directly passes a public URL, browse & summarize it directly
+    if (/^https?:\/\//i.test(cleanQuery)) {
+      if (!HumanBrowserService.isSafePublicHttpUrl(cleanQuery)) {
+        return {
+          success: false,
+          error: "Blocked unsafe or private/local URL for automated Chromium browsing.",
+        };
+      }
+      const pageRes = await this.browseUrl(cleanQuery, {
+        extractText: true,
+        takeScreenshot: Boolean(options.takeScreenshot),
+        timeoutMs: 25000,
+      });
+      if (!pageRes.success) {
+        return { success: false, url: cleanQuery, error: pageRes.error || "Could not open website." };
+      }
+      const fallbackText = this.buildDeterministicLiveSummary(
+        cleanQuery,
+        pageRes.url || cleanQuery,
+        pageRes.title,
+        pageRes.summary || "",
+        "",
+        []
+      );
+      const aiSummary = await this.summarizeLiveDataWithGemini(
+        cleanQuery,
+        pageRes.url || cleanQuery,
+        pageRes.title || "",
+        pageRes.summary || "",
+        "",
+        [],
+        fallbackText
+      );
+      return {
+        success: true,
+        url: pageRes.url || cleanQuery,
+        openedUrl: pageRes.url || cleanQuery,
+        title: pageRes.title,
+        summary: aiSummary,
+        sources: [pageRes.url || cleanQuery],
+        screenshotBuffer: pageRes.screenshotBuffer,
+        extractedData: { query: cleanQuery, openedUrl: pageRes.url || cleanQuery },
+      };
+    }
+
+    const searchRes = await this.searchGoogleAndInspect(cleanQuery);
+    const organicResults: Array<{ title?: string; snippet?: string; link?: string }> =
+      Array.isArray(searchRes.extractedData?.organicResults)
+        ? searchRes.extractedData.organicResults
+        : [];
+    const directAnswer = String(searchRes.extractedData?.directAnswer || searchRes.extractedData?.aiOverview || "").trim();
+
+    const candidateUrls = HumanBrowserService.rankCandidateWebsiteUrls(cleanQuery, organicResults);
+    const maxSitesToTry = Math.max(1, Math.min(3, options.maxSitesToTry ?? 2));
+
+    let openedUrl: string | undefined;
+    let openedTitle: string | undefined;
+    let pageText = "";
+    let screenshotBuffer: Buffer | undefined = searchRes.screenshotBuffer;
+
+    for (const candidate of candidateUrls.slice(0, maxSitesToTry)) {
+      console.log(`[HumanBrowser] 🧭 Opening authoritative live site: ${candidate}`);
+      try {
+        const pageRes = await this.browseUrl(candidate, {
+          extractText: true,
+          takeScreenshot: Boolean(options.takeScreenshot),
+          timeoutMs: 25000,
+        });
+        if (pageRes.success && pageRes.summary && pageRes.summary.trim().length >= 80) {
+          openedUrl = pageRes.url || candidate;
+          openedTitle = pageRes.title || openedTitle;
+          pageText = pageRes.summary.trim();
+          if (pageRes.screenshotBuffer) {
+            screenshotBuffer = pageRes.screenshotBuffer;
+          }
+          break;
+        }
+      } catch (err: any) {
+        console.warn(`[HumanBrowser] Candidate site failed (${candidate}):`, err?.message || err);
+      }
+    }
+
+    if (!searchRes.success && !openedUrl && !pageText && organicResults.length === 0) {
+      return {
+        success: false,
+        error: searchRes.error || "Live website search & extraction failed.",
+      };
+    }
+
+    const sources = Array.from(
+      new Set([
+        ...(openedUrl ? [openedUrl] : []),
+        ...candidateUrls.slice(0, 3),
+      ])
+    );
+
+    const deterministicSummary = this.buildDeterministicLiveSummary(
+      cleanQuery,
+      openedUrl || sources[0],
+      openedTitle || searchRes.title,
+      pageText,
+      directAnswer,
+      organicResults
+    );
+
+    const finalSummary = await this.summarizeLiveDataWithGemini(
+      cleanQuery,
+      openedUrl || sources[0] || "",
+      openedTitle || searchRes.title || "",
+      pageText,
+      directAnswer,
+      organicResults,
+      deterministicSummary
+    );
+
+    return {
+      success: true,
+      url: openedUrl || searchRes.url || sources[0],
+      openedUrl: openedUrl || sources[0],
+      title: openedTitle || searchRes.title || cleanQuery,
+      summary: finalSummary,
+      sources,
+      screenshotBuffer,
+      extractedData: {
+        query: cleanQuery,
+        openedUrl: openedUrl || sources[0],
+        openedTitle: openedTitle || searchRes.title,
+        directAnswer,
+        organicResults: organicResults.slice(0, 5),
+        livePageExcerpt: pageText.slice(0, 2000),
+        sources,
+      },
+    };
+  }
+
+  private async summarizeLiveDataWithGemini(
+    query: string,
+    openedUrl: string,
+    openedTitle: string,
+    pageText: string,
+    directAnswer: string,
+    organicResults: Array<{ title?: string; snippet?: string; link?: string }>,
+    fallbackSummary: string
+  ): Promise<string> {
+    if (!pageText && !directAnswer && organicResults.length === 0) {
+      return fallbackSummary;
+    }
+
+    try {
+      const snippetsBlock = organicResults
+        .slice(0, 4)
+        .map((r, i) => `${i + 1}. ${r.title || ""} (${r.link || ""}): ${r.snippet || ""}`)
+        .join("\n");
+
+      const prompt = `You are FRIDAY, a crisp and accurate live web research assistant.
+User Query: "${query}"
+Opened Website Title: "${openedTitle || "N/A"}"
+Opened Website URL: "${openedUrl || "N/A"}"
+Direct Search Highlight:
+${directAnswer || "None"}
+
+Live Extracted Website Text:
+${pageText ? pageText.slice(0, 3500) : "Could not extract full page text; rely only on verified snippets below."}
+
+Top Search Snippets:
+${snippetsBlock || "None"}
+
+RULES:
+1. Answer in crisp natural Hinglish/English directly answering the user's live query (scores, overs, status, price, news, weather, dates, numbers).
+2. STRICT GROUNDING: Only state exact scores, prices, numbers, names, and facts visible in the Live Extracted Website Text or Snippets above. Never invent or guess missing live numbers.
+3. Keep it structured and easy to scan on WhatsApp/Telegram (max 180 words).
+4. Always end with the exact Source line: "🔗 Source: ${openedUrl || (organicResults[0]?.link || "Web Search")}"`;
+
+      const aiRaw = await geminiKeyPoolService.executeWithRetry<string>(
+        async (ai) => {
+          for (const model of DEFAULT_GEMINI_MODEL_CHAIN) {
+            try {
+              const resp = await ai.models.generateContent({
+                model,
+                contents: prompt,
+                config: { temperature: 0.2 },
+              });
+              const text = resp.text?.trim();
+              if (text && text.length >= 25) return text;
+            } catch {}
+          }
+          return "";
+        },
+        { priority: "background", taskName: "ChromiumLiveWebSummary" }
+      );
+      const aiText = typeof aiRaw === "string" ? aiRaw.trim() : "";
+
+      if (aiText && aiText.length >= 25) {
+        if (openedUrl && !aiText.includes(openedUrl)) {
+          return `${aiText}\n\n🔗 *Source:* ${openedUrl}`;
+        }
+        return aiText;
+      }
+    } catch (e: any) {
+      console.warn("[HumanBrowser] Gemini live summary fallback triggered:", e?.message || e);
+    }
+
+    return fallbackSummary;
+  }
+
+  /**
+   * Shared live cricket score resolver across WA, Telegram, Boss AI, and Live Voice:
+   * 1. Tries fast live cricket APIs / RSS first.
+   * 2. Whenever empty, missing, or errored, falls back automatically to Stealth Chromium
+   *    (`searchAndSummarizeLiveWebsite`) so Cricbuzz/ESPNcricinfo is opened and summarized.
+   */
+  public async getLiveCricketScoreWithChromiumFallback(
+    teamOrQuery?: string
+  ): Promise<{ success: boolean; source: string; message: string; matches?: any[]; openedUrl?: string }> {
+    const query = String(teamOrQuery || "").trim();
+    try {
+      const { publicApisService } = await import("./publicApisService");
+      if (/\b(?:upcoming|schedule|fixture|series)\b/i.test(query)) {
+        const upRes = await publicApisService.getUpcomingCricketMatches(query);
+        if (upRes?.message || (Array.isArray(upRes?.matches) && upRes.matches.length > 0)) {
+          return {
+            success: true,
+            source: "cricket_schedule_api",
+            matches: upRes.matches || [],
+            message:
+              upRes.message ||
+              (upRes.matches || [])
+                .slice(0, 6)
+                .map((m: any) => `🏏 ${m.matchTitle || m.name || m}`)
+                .join("\n"),
+          };
+        }
+      } else {
+        const cricket = await publicApisService.getCricketScores(query || undefined);
+        if (typeof cricket === "string" && cricket.trim()) {
+          return { success: true, source: "cricket_api", message: cricket.trim() };
+        }
+        if (cricket?.count > 0 && Array.isArray(cricket?.matches) && cricket.matches.length > 0) {
+          const lines = cricket.matches.slice(0, 5).map((m: any) => {
+            const title = m.matchTitle || m.name || "Match";
+            const summary = m.scoreSummary || m.status || "";
+            return `🏏 *${title}*${summary && summary !== title ? `\n   📊 ${summary}` : ""}`;
+          });
+          return {
+            success: true,
+            source: "cricket_api",
+            matches: cricket.matches,
+            message: `🏏 *Live Cricket Scores:*\n${lines.join("\n\n")}`,
+          };
+        }
+      }
+    } catch (e: any) {
+      console.warn("[HumanBrowser] publicApisService cricket lookup failed, using Chromium fallback:", e?.message || e);
+    }
+
+    const searchQuery = query ? `live cricket score ${query} cricbuzz` : "live cricket score today india cricbuzz";
+    const liveRes = await this.searchAndSummarizeLiveWebsite(searchQuery);
+    if (liveRes.success && liveRes.summary) {
+      return {
+        success: true,
+        source: "chromium_live_web",
+        openedUrl: liveRes.openedUrl || liveRes.url,
+        message: liveRes.summary,
+      };
+    }
+
+    return {
+      success: false,
+      source: "unavailable",
+      message: liveRes.error || "Live cricket score abhi available nahi hai.",
+    };
   }
 }
 

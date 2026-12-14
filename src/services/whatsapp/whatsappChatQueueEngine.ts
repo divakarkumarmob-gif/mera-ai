@@ -40,9 +40,9 @@ export class WhatsAppChatQueueEngine {
   private chatQueues: Map<string, ChatQueueState> = new Map();
   private gcInterval: NodeJS.Timeout | null = null;
 
-  public static readonly DEFAULT_DEBOUNCE_MS = 4000; // 4 seconds window to collect rapid messages
-  public static readonly FAST_DEBOUNCE_MS = 400;     // For urgent single-word commands
-  public static readonly POST_PROCESSING_DRAIN_MS = 2500; // Delay before draining pending follow-ups
+  public static readonly DEFAULT_DEBOUNCE_MS = 1000; // 1s fast window to coalesce back-to-back messages while replying quickly
+  public static readonly FAST_DEBOUNCE_MS = 350;     // For urgent single-word commands
+  public static readonly POST_PROCESSING_DRAIN_MS = 800; // Crisp drain delay before queued follow-ups
 
   constructor() {
     // Periodic garbage collector: cleanup idle queues every 5 minutes

@@ -289,6 +289,24 @@ export const BOSS_ECOSYSTEM_TOOL_DECLARATIONS: any[] = [
       required: ["query"],
     },
   },
+  {
+    name: "chromium_live_web_research",
+    description: "Autonomous Stealth Chromium live web researcher: searches Google/DuckDuckGo, opens the best authoritative website in Chromium, extracts live page text (e.g., Cricbuzz live cricket score, stock prices, live news, weather, official updates, or any real-time web topic), and returns a clean verified summary with source URL. Use whenever Boss asks for any live information from the web.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: {
+          type: "STRING",
+          description: "Live search topic or public https:// URL (e.g. 'India vs Australia live cricket score', 'Nifty 50 live price today', 'latest AI news today')",
+        },
+        takeScreenshot: {
+          type: "BOOLEAN",
+          description: "Optional: capture and send a screenshot of the opened live website",
+        },
+      },
+      required: ["query"],
+    },
+  },
 ];
 
 export class SemanticIntentEngine {
@@ -650,8 +668,8 @@ export class SemanticIntentEngine {
           properties: {
             action: {
               type: "STRING",
-              enum: ["browse", "google_search", "ecommerce_lookup", "screenshot"],
-              description: "Action: 'browse' (open any URL), 'google_search' (search Google), 'ecommerce_lookup' (search Amazon/Flipkart), 'screenshot' (capture page image)"
+              enum: ["browse", "google_search", "live_research", "ecommerce_lookup", "screenshot"],
+              description: "Action: 'browse' (open any URL), 'google_search' (search Google), 'live_research' (search + open top website in Chromium & summarize live facts), 'ecommerce_lookup' (search Amazon/Flipkart), 'screenshot' (capture page image)"
             },
             urlOrQuery: {
               type: "STRING",
@@ -1257,6 +1275,10 @@ export class SemanticIntentEngine {
 
         if (action === "google_search") {
           res = await humanBrowserService.searchGoogleAndInspect(query);
+        } else if (action === "live_research") {
+          res = await humanBrowserService.searchAndSummarizeLiveWebsite(query, {
+            takeScreenshot: !!args.takeScreenshot,
+          });
         } else if (action === "ecommerce_lookup") {
           res = await humanBrowserService.inspectEcommerceProduct(query);
         } else if (action === "screenshot") {
@@ -1374,14 +1396,16 @@ export class SemanticIntentEngine {
       }
 
       if (toolName === "get_cricket_scores") {
-        const { publicApisService } = await import("./publicApisService");
+        const { humanBrowserService } = await import("./humanBrowserService");
         const query = args.teamOrQuery || "";
-        if (/\b(?:upcoming|schedule|fixture|series)\b/i.test(query)) {
-          const upRes = await publicApisService.getUpcomingCricketMatches(query);
-          return { success: true, message: upRes.message, matches: upRes.matches };
-        }
-        const cricket = await publicApisService.getCricketScores(query);
-        return { success: true, message: cricket || "Live cricket score abhi available nahi hai." };
+        const cricketRes = await humanBrowserService.getLiveCricketScoreWithChromiumFallback(query);
+        return {
+          success: cricketRes.success,
+          source: cricketRes.source,
+          openedUrl: cricketRes.openedUrl,
+          matches: cricketRes.matches,
+          message: cricketRes.message,
+        };
       }
 
       if (toolName === "set_reminder_or_alarm") {
@@ -2073,6 +2097,35 @@ export class SemanticIntentEngine {
           pdfUrl: res.pdfUrl,
           readerUrl: res.readerUrl,
           message: res.message,
+        };
+      }
+
+      if (toolName === "chromium_live_web_research") {
+        const { humanBrowserService } = await import("./humanBrowserService");
+        const query = String(args?.query || "").trim();
+        const res = await humanBrowserService.searchAndSummarizeLiveWebsite(query, {
+          takeScreenshot: Boolean(args?.takeScreenshot),
+        });
+
+        if (res.success && res.screenshotBuffer && args?.takeScreenshot) {
+          const caption = `🌐 *Live Chromium Website:* ${res.title || res.openedUrl || query}`;
+          if (ctx.sendPhotoFn) {
+            await ctx.sendPhotoFn(String(ctx.chatId), res.screenshotBuffer, caption, ctx.messageKey).catch(() => {});
+          } else if (ctx.channel === "telegram") {
+            const { telegramBotService } = await import("./telegramBotService");
+            await telegramBotService.sendPhoto(String(ctx.chatId), res.screenshotBuffer, caption).catch(() => {});
+          } else {
+            const { whatsappBotService } = await import("./whatsappBotService");
+            await whatsappBotService.sendPhotoMessage(String(ctx.chatId), res.screenshotBuffer, caption, ctx.messageKey).catch(() => {});
+          }
+        }
+
+        return {
+          success: res.success,
+          openedUrl: res.openedUrl || res.url,
+          title: res.title,
+          sources: res.sources || [],
+          message: res.summary || res.error || "Live web research complete.",
         };
       }
     } catch (err: any) {

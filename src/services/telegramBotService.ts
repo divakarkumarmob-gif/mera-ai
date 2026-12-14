@@ -3822,6 +3822,30 @@ This format MUST be used:
       return;
     }
 
+    // 2.4d Handle /live & /browse on Telegram (Autonomous Chromium Search + Open Website + Summary)
+    if (/^\/(?:live|browse)(?:\s|$)/i.test(text.trim())) {
+      const query = text.trim().replace(/^\/(?:live|browse)\s*/i, "").trim();
+      if (!query) {
+        await this.sendMessage(
+          chatId,
+          "🌐 *Live Chromium Web Research:*\nUse: `/live India vs Australia score` ya `/live nifty 50 today`"
+        );
+        return;
+      }
+      try {
+        await this.sendChatAction(chatId, "typing");
+        const { humanBrowserService } = await import("./humanBrowserService");
+        const res = await humanBrowserService.searchAndSummarizeLiveWebsite(query);
+        await this.sendMessage(
+          chatId,
+          res.success ? (res.summary || "Live web research complete.") : `❌ ${res.error || "Live website lookup failed."}`
+        );
+      } catch (e: any) {
+        await this.sendMessage(chatId, `❌ Live Chromium lookup error: ${e?.message || e}`);
+      }
+      return;
+    }
+
     // 2.5 Handle Incoming Voice Notes / Audio Messages (Live STT via Groq Whisper)
     const voiceObj = msg.voice || msg.audio;
     if (voiceObj) {
@@ -4922,16 +4946,11 @@ INSTRUCTIONS:
         }
 
         case "get_cricket_scores": {
-          const { publicApisService } = await import("./publicApisService");
+          const { humanBrowserService } = await import("./humanBrowserService");
           const query = parameters.team || parameters.query || "";
-          if (/\b(?:upcoming|schedule|fixture|series)\b/i.test(query)) {
-            const upRes = await publicApisService.getUpcomingCricketMatches(query);
-            await this.sendMessage(chatId, upRes.message);
-            return { handled: true, replyText: upRes.message };
-          }
-          const cricket = await publicApisService.getCricketScores(query);
-          await this.sendMessage(chatId, cricket || "Cricket score fetch nahi hua.");
-          return { handled: true, replyText: cricket };
+          const cricketRes = await humanBrowserService.getLiveCricketScoreWithChromiumFallback(query);
+          await this.sendMessage(chatId, cricketRes.message);
+          return { handled: true, replyText: cricketRes.message };
         }
 
         case "get_train_live_status": {
@@ -4964,7 +4983,7 @@ INSTRUCTIONS:
             return { handled: true, replyText: fastRes.message };
           }
           const { humanBrowserService } = await import("./humanBrowserService");
-          const browseRes = await humanBrowserService.searchGoogleAndInspect(parameters.query);
+          const browseRes = await humanBrowserService.searchAndSummarizeLiveWebsite(parameters.query);
           const replyText = browseRes.success ? (browseRes.summary || "Search complete.") : `❌ ${browseRes.error || fastRes.message}`;
           await this.sendMessage(chatId, replyText);
           return { handled: true, replyText };

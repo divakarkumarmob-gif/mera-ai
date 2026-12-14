@@ -3380,6 +3380,7 @@ class WhatsAppBotService {
 • \`/excel\` / \`@sheet\` ➔ Kisi bhi bill, receipt, ya table ki photo se instant Excel (.xlsx) file download karein!
 • \`/pdf <topic/text>\` ➔ Kisi bhi topic, notes ya quoted message se turant PDF (.pdf) banakar chat me bhejein!
 • \`/ncert <class subject ch page>\` / \`/ncertpdf <class subject ch>\` ➔ Bharat ki sabhi NCERT books (Class 1–12) ki full-page jankari & official PDF!
+• \`/live <topic/url>\` ➔ Stealth Chromium se live search + website open karke accurate summary (cricket score, news, prices, kuch bhi)!
 • \`@summary\` / \`@catchup\` ➔ Current chat ya group ki complete summary.
 • \`@digest\` ➔ Personal catchup digest.
 • \`@web <url>\` ➔ Kisi bhi website/link ka instant executive summary.
@@ -3824,10 +3825,10 @@ class WhatsAppBotService {
         }
 
         case "get_cricket_scores": {
-          const { publicApisService } = await import("./publicApisService");
-          const cricket = await publicApisService.getCricketScores(parameters.team);
-          await this.sendHumanLikeMessage(replyJid, cricket || "Cricket score fetch nahi hua.", rawText, messageKey);
-          return { handled: true, replyText: cricket };
+          const { humanBrowserService } = await import("./humanBrowserService");
+          const cricketRes = await humanBrowserService.getLiveCricketScoreWithChromiumFallback(parameters.team || parameters.query);
+          await this.sendHumanLikeMessage(replyJid, cricketRes.message, rawText, messageKey);
+          return { handled: true, replyText: cricketRes.message };
         }
 
         case "search_web": {
@@ -3838,7 +3839,7 @@ class WhatsAppBotService {
             return { handled: true, replyText: fastRes.message };
           }
           const { humanBrowserService } = await import("./humanBrowserService");
-          const browseRes = await humanBrowserService.searchGoogleAndInspect(parameters.query);
+          const browseRes = await humanBrowserService.searchAndSummarizeLiveWebsite(parameters.query);
           const replyText = browseRes.success ? (browseRes.summary || "Search complete.") : `❌ ${browseRes.error || fastRes.message}`;
           await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
           return { handled: true, replyText };

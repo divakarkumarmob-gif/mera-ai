@@ -315,15 +315,17 @@ export class WhatsAppGroupSuperPowersEngine {
           if (analysis.chapters?.length) card += "\n\n⏱️ " + analysis.chapters.slice(0,5).map(c => `[${c.startFormatted}] ${c.title}`).join("\n");
           return { handled: true, replyText: card };
 
-        case "get_cricket_scores":
-          const { publicApisService } = await import("../publicApisService");
-          const cricket = await publicApisService.getCricketScores(parameters.team);
-          return { handled: true, replyText: cricket || "Cricket score fetch nahi hua." };
-
-        case "search_web":
+        case "get_cricket_scores": {
           const { humanBrowserService } = await import("../humanBrowserService");
-          const browseRes = await humanBrowserService.searchGoogleAndInspect(parameters.query);
+          const cricketRes = await humanBrowserService.getLiveCricketScoreWithChromiumFallback(parameters.team || parameters.query);
+          return { handled: true, replyText: cricketRes.message };
+        }
+
+        case "search_web": {
+          const { humanBrowserService } = await import("../humanBrowserService");
+          const browseRes = await humanBrowserService.searchAndSummarizeLiveWebsite(parameters.query);
           return { handled: true, replyText: browseRes.success ? (browseRes.summary || "Search complete.") : `❌ ${browseRes.error || "Web search me error aaya."}` };
+        }
 
         case "schedule_message":
           const { whatsappFeatureEngine: wfe } = await import("../whatsappFeatureEngine");

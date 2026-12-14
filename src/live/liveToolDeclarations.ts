@@ -4326,6 +4326,24 @@ const rawFunctionDeclarations: any[] = [
       },
       "required": ["query"]
     }
+  },
+  {
+    "name": "chromium_live_web_research",
+    "description": "Search the web with Stealth Chromium, open the best authoritative live website, extract live content (cricket score, news, prices, weather, real-time facts), and summarize it with source URL.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "query": {
+          "type": "STRING",
+          "description": "Live query or public website URL e.g. 'India vs Australia live score', 'gold price today India'"
+        },
+        "takeScreenshot": {
+          "type": "BOOLEAN",
+          "description": "Set true to also capture and send screenshot to Boss's WhatsApp"
+        }
+      },
+      "required": ["query"]
+    }
   }
 ];
 

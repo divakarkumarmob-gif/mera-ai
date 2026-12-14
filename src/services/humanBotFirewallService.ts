@@ -660,6 +660,26 @@ export class HumanBotFirewallService {
 
   public static readonly NATURAL_IDLE_OFFLINE_MIN_MS = 3 * 60 * 1000; // 3 minutes
   public static readonly NATURAL_IDLE_OFFLINE_MAX_MS = 5 * 60 * 1000; // 5 minutes
+  public static readonly WHATSAPP_TYPING_MIN_MS = 2000; // Mandatory 2s minimum visible typing indicator
+  public static readonly WHATSAPP_TYPING_MAX_MS = 3000; // Snappy cap: max 3s typing before reply
+
+  /**
+   * Computes a fast, natural WhatsApp typing duration strictly between 2.0s and 3.0s
+   * so replies feel instant ("turant") while ALWAYS showing 2-3s of "typing..." first.
+   */
+  public calculateWhatsAppFastTypingDelayMs(replyText: string): number {
+    const cleanLen = (replyText || "").trim().length;
+    // Scale mean smoothly across [2150ms .. 2850ms] depending on reply length, clamped to 2000..3000ms
+    const scaledMean = Math.min(2850, 2150 + Math.min(cleanLen, 280) * 2.5);
+    return Math.round(
+      this.gaussianRandom(
+        scaledMean,
+        180,
+        HumanBotFirewallService.WHATSAPP_TYPING_MIN_MS,
+        HumanBotFirewallService.WHATSAPP_TYPING_MAX_MS
+      )
+    );
+  }
 
   public isOnlineSessionActive(now = Date.now()): boolean {
     return this.isPresenceCurrentlyOnline && now < this.presenceOnlineUntil;
@@ -724,25 +744,22 @@ export class HumanBotFirewallService {
   }
 
   /**
-   * WhatsApp Human Simulator:
-   * 1. If currently offline, waits natural reading pause before coming ONLINE ('available').
-   *    If ALREADY online in an active 3-5 min session, stays ONLINE without offline pause.
+   * WhatsApp Human Simulator (Fast + Natural 2-3s Typing):
+   * 1. Comes ONLINE ('available') right away so replies feel instant ("turant"), while preserving active 3-5 min session.
    * 2. Marks ALL batched incoming messages in this turn as read (blue ticks) together.
-   * 3. Shows "composing" (typing...) with Gaussian word gaps & typo-backspace simulation.
-   * 4. Brief tap pause, sends message.
-   * 5. Keeps presence ONLINE and auto-switches back to OFFLINE ('unavailable') only after
-   *    3 to 5 minutes of user inactivity.
+   * 3. Immediately shows "composing" (typing...) for a crisp 2-3 seconds (2000-3000ms) BEFORE sending.
+   * 4. Brief pause & sends reply, keeping presence ONLINE and returning OFFLINE after 3-5 min idle.
    */
   public async simulateWhatsAppHumanTyping(
     sock: any,
     jid: string,
     messageKeyOrKeys: any,
-    incomingText: string,
+    _incomingText: string,
     replyText: string
   ): Promise<void> {
     if (!sock) return;
 
-    const { readDelayMs, typingDelayMs } = this.calculateHumanDelays(incomingText, replyText);
+    const typingDelayMs = this.calculateWhatsAppFastTypingDelayMs(replyText);
     const keysToRead = Array.isArray(messageKeyOrKeys)
       ? messageKeyOrKeys.filter(Boolean)
       : messageKeyOrKeys
@@ -753,12 +770,13 @@ export class HumanBotFirewallService {
       // Cancel any pending offline timer as soon as we start responding
       this.cancelScheduledOffline();
 
-      // 1. Reading pause while offline ONLY when opening WhatsApp fresh from offline
-      if (!this.isPresenceCurrentlyOnline) {
-        await this.sleep(readDelayMs);
+      // 1. Snappy blink pause when opening from offline (no 10-15s stall)
+      const wasOffline = !this.isPresenceCurrentlyOnline;
+      if (wasOffline) {
+        await this.sleep(this.gaussianRandom(150, 40, 80, 260));
       }
 
-      // 2. Ensure WhatsApp is ONLINE ('available')
+      // 2. Come ONLINE ('available') immediately
       this.isPresenceCurrentlyOnline = true;
       if (sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("available").catch(() => {});
@@ -769,26 +787,22 @@ export class HumanBotFirewallService {
         await sock.readMessages(keysToRead).catch(() => {});
       }
 
-      // 4. Human thinking & reaction pause after reading
-      const thinkingDelay = this.isOnlineSessionActive()
-        ? this.gaussianRandom(550, 140, 300, 950)
-        : this.gaussianRandom(850, 180, 500, 1400);
-      await this.sleep(thinkingDelay);
+      // 4. Minimal natural transition beat before typing starts (~80-180ms)
+      await this.sleep(this.gaussianRandom(120, 30, 80, 180));
 
-      // 5. Presence "composing" (Shows 'typing...' to sender)
+      // 5. Presence "composing" (Shows 'typing...' to sender for 2-3 seconds)
       if (sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("composing", jid).catch(() => {});
       }
 
-      // 6. Typing duration pause (Includes Gaussian word gaps and typo-backspaces)
+      // 6. Hold visible "typing..." indicator strictly for 2-3 seconds (2000-3000ms)
       await this.sleep(typingDelayMs);
 
-      // 7. Presence "paused" (Brief pause before hitting Send button)
+      // 7. Presence "paused" & immediate send
       if (sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("paused", jid).catch(() => {});
       }
-      const preSendPause = this.gaussianRandom(450, 80, 300, 700);
-      await this.sleep(preSendPause);
+      await this.sleep(this.gaussianRandom(120, 30, 70, 200));
 
       // 8. Auto-schedule returning to OFFLINE after natural 3-5 minute inactivity (180s - 300s)
       const offlineDelay = this.gaussianRandom(
@@ -938,13 +952,13 @@ export class HumanBotFirewallService {
       // 2. Select photo from gallery pause: Min 0.5s (500ms - 850ms)
       await this.sleep(500 + Math.floor(Math.random() * 350));
 
-      // 3. If caption present, simulate human typing presence
+      // 3. If caption present, simulate fast 2-3s human typing presence
       if (caption && caption.trim()) {
-        const delays = this.calculateHumanDelays("", caption);
+        const fastTypingMs = this.calculateWhatsAppFastTypingDelayMs(caption);
         if (sock && sock.sendPresenceUpdate) {
           await sock.sendPresenceUpdate("composing", jid).catch(() => {});
         }
-        await this.sleep(delays.typingDelayMs);
+        await this.sleep(fastTypingMs);
         if (sock && sock.sendPresenceUpdate) {
           await sock.sendPresenceUpdate("paused", jid).catch(() => {});
         }

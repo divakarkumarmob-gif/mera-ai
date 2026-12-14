@@ -1215,7 +1215,10 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                 } else if (call.name === "get_cricket_scores") {
                   const { team, query } = call.args || {};
                   try {
-                    result = await publicApisService.getCricketScores(team || query ? String(team || query) : undefined);
+                    const { humanBrowserService } = await import("../services/humanBrowserService");
+                    result = await humanBrowserService.getLiveCricketScoreWithChromiumFallback(
+                      team || query ? String(team || query) : undefined
+                    );
                   } catch (e: any) {
                     result = { success: false, message: `Cricket scores fetch fail hui: ${e?.message || e}` };
                   }
@@ -3495,6 +3498,37 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                     };
                   } catch (e: any) {
                     result = { success: false, message: `NCERT lookup failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "chromium_live_web_research") {
+                  try {
+                    const { humanBrowserService } = await import("../services/humanBrowserService");
+                    const query = String(call.args?.query || "").trim();
+                    const res = await humanBrowserService.searchAndSummarizeLiveWebsite(query, {
+                      takeScreenshot: Boolean(call.args?.takeScreenshot),
+                    });
+
+                    if (res.success && res.screenshotBuffer && call.args?.takeScreenshot) {
+                      const { contactsService } = await import("../services/contactsService");
+                      const { whatsappBotService } = await import("../services/whatsappBotService");
+                      const boss = await contactsService.findContact("boss");
+                      if (boss?.phone) {
+                        await whatsappBotService.sendPhotoMessage(
+                          boss.phone,
+                          res.screenshotBuffer,
+                          `🌐 *Live Chromium:* ${res.title || res.openedUrl || query}`
+                        ).catch(() => {});
+                      }
+                    }
+
+                    result = {
+                      success: res.success,
+                      openedUrl: res.openedUrl || res.url,
+                      title: res.title,
+                      sources: res.sources || [],
+                      message: res.summary || res.error || "Live web research complete.",
+                    };
+                  } catch (e: any) {
+                    result = { success: false, message: `Chromium live research failed: ${e?.message || e}` };
                   }
                 }
 
