@@ -910,7 +910,7 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
       },
       {
         name: "manage_girlfriend_mode",
-        description: "Turn Virtual Girlfriend Mode ON or OFF for a target mobile number/contact (or for Boss). Use when Boss says 'gf mode on for 9876543210', 'Priya ke liye gf mode chalu karo', 'turn off gf mode for 9876543210', 'gf mode band karo Priya ke liye', etc. This ensures Friday acts as a virtual girlfriend for that specific contact without changing Boss's own Friday Assistant mode.",
+        description: "Turn Virtual Girlfriend Mode ON or OFF for a target mobile number/contact (or for Boss). ONLY use when Boss EXPLICITLY asks to activate/deactivate Virtual Girlfriend Mode / Mode B (e.g. 'gf mode on for 9876543210', 'Priya ke liye girlfriend mode chalu karo', 'turn off gf mode for 9876543210'). NEVER use this when Boss mentions his real girlfriend ('meri gf is number se msg karegi') or instructs how to talk to someone ('respect se baat karna', 'ji bolna') — use 'set_number_persona' for that instead!",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -2045,7 +2045,7 @@ ${intimateCompanionPrompts}
 - Understand pronouns ("isko", "inhe", "ise", "unko", "usko", "use", "in logo ko") like a real, intelligent human assistant:
   • If Boss previously sent a number/contact, or swiped on a message, and says "isko msg karo...", "isko bol do...", "inhe message kar do...", the pronoun "isko/inhe" refers to that EXACT phone number or person! Call 'send_whatsapp_message' (channel 'whatsapp2') immediately.
   • If Boss says "isko save karo [Name]" or "ye [Name] ka number hai", call 'save_contact' to link the number with the name.
-  • If Boss tells you HOW to talk to a specific phone number or contact (e.g. "9876543210 par professional English me baat karo", "is number par dost/bhai/strict/sweet/Bhojpuri style me baat karna", "isko aise reply dena..."), IMMEDIATELY call 'set_number_persona' with that number/name and persona instruction! If Boss says "is number par ab normal baat karo" or "persona hata do", call 'remove_number_persona'.
+  • If Boss tells you HOW to talk to a specific phone number or contact (e.g. "is number par professional English me baat karo", "is number se respect/pyar/dost/strict/sweet style me baat karna", "inhe aise reply dena..."), IMMEDIATELY call 'set_number_persona' with that number/name and persona instruction — NEVER turn on Virtual Girlfriend Mode ('manage_girlfriend_mode') unless Boss explicitly asks to activate Virtual Girlfriend Mode / Mode B! If Boss says "is number par ab normal baat karo" or "persona hata do", call 'remove_number_persona'.
   • If Boss says "Jao [Name] ko manao", YOU MUST CALL 'send_whatsapp_message' with the composed message! NEVER simulate sending in text without calling the tool!
 
 🚨 STRICT ANTI-HALLUCINATION & TOOL CALLING LAW:

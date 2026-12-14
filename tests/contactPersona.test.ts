@@ -4,6 +4,7 @@ import { contactsService } from "../src/services/contactsService";
 import { whatsappTieredRouterAgent } from "../src/services/whatsapp/whatsappTieredRouterAgent";
 import { geminiKeyPoolService } from "../src/services/geminiKeyPoolService";
 import { semanticIntentEngine } from "../src/services/semanticIntentEngine";
+import { whatsappBotService } from "../src/services/whatsappBotService";
 
 describe("Per-Number Custom Persona System (Boss-Assigned)", () => {
   beforeEach(() => {
@@ -146,5 +147,31 @@ describe("Per-Number Custom Persona System (Boss-Assigned)", () => {
       { channel: "whatsapp", senderName: "Boss DK", isOwner: true }
     );
     expect(removed.success).toBe(true);
+  });
+
+  it("does NOT trigger Virtual Girlfriend Mode when Boss teaches how to talk to a real girlfriend or contact number", async () => {
+    const hijackAttempt = await whatsappBotService.parseTargetGirlfriendCommand(
+      "9123456789 ye no se meri gf msg kar skti h usse respect se batt karna or hmse jii ji bolna smghe full respect"
+    );
+    expect(hijackAttempt).toBeNull();
+
+    const hijackAttempt2 = await whatsappBotService.parseTargetGirlfriendCommand(
+      "9876543210 meri girlfriend ka number hai isse pyaar aur izzat se baat karna"
+    );
+    expect(hijackAttempt2).toBeNull();
+
+    // Explicit GF mode commands must still parse properly
+    const explicitStart = await whatsappBotService.parseTargetGirlfriendCommand(
+      "gf mode on for 9876543210"
+    );
+    expect(explicitStart).not.toBeNull();
+    expect(explicitStart?.action).toBe("start");
+    expect(explicitStart?.cleanPhone).toBe("919876543210");
+
+    const explicitStop = await whatsappBotService.parseTargetGirlfriendCommand(
+      "girlfriend mode off for 9876543210"
+    );
+    expect(explicitStop).not.toBeNull();
+    expect(explicitStop?.action).toBe("stop");
   });
 });

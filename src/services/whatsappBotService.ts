@@ -413,11 +413,15 @@ class WhatsAppBotService {
     const text = (rawText || "").trim();
     if (!text) return null;
 
-    // Must be related to girlfriend mode or normal/exit mode
-    const hasGfKeyword = /\b(?:gf|girlfriend|girl\s*friend|virtual\s*gf|virtual\s*girlfriend|mode\s*b|mode_b)\b/i.test(text);
-    const hasNormalTargetKeyword = /\b(?:normal\s*mode|exit\s*gf|stop\s*gf|stop\s*girlfriend)\b/i.test(text);
+    // Must explicitly request Virtual Girlfriend Mode / Mode B or exiting/stopping GF mode.
+    // Never hijack sentences where Boss simply mentions his real girlfriend (e.g. "meri gf is number se msg karegi, respect se baat karna").
+    const hasExplicitGfModeKeyword =
+      /\b(?:@?gf\s+mode|@?girlfriend\s+mode|girl\s*friend\s+mode|virtual\s+(?:gf|girlfriend|girl\s*friend)|mode\s*b|mode_b)\b/i.test(text) ||
+      /^(?:@gf|\/gf|@girlfriend|\/girlfriend)\b/i.test(text) ||
+      /\b(?:gf|girlfriend)\s+(?:mode|on|start|chalu|activate|banao|off|stop|band|deactivate|roleplay)\b/i.test(text);
+    const hasNormalTargetKeyword = /\b(?:normal\s*mode|exit\s*gf|stop\s*gf|stop\s*girlfriend|exit\s*girlfriend)\b/i.test(text);
 
-    if (!hasGfKeyword && !hasNormalTargetKeyword) {
+    if (!hasExplicitGfModeKeyword && !hasNormalTargetKeyword) {
       return null;
     }
 
@@ -900,59 +904,33 @@ class WhatsAppBotService {
     }
   }
 
-  // ── Real-Time Incoming Message Alert to Boss WhatsApp ─────────────────────
+  // ── Session-Idle Chat Summary Relay to Friday Desk ────────────────────────
   public async alertOwnerIncomingMessage(
     senderName: string,
     senderPhone: string,
-    messageText: string
+    messageText: string,
+    replyJid?: string
   ): Promise<void> {
     try {
       const cleanSender = (senderPhone || "").replace(/\D/g, "");
-      const ownerPhone = (
-        process.env.WHATSAPP_OWNER_PHONE ||
-        process.env.BOSS_WHATSAPP_PHONE ||
-        process.env.WHATSAPP_OWNER_NUMBER ||
-        process.env.WHATSAPP_BOSS_PHONE ||
-        process.env.OWNER_WHATSAPP_NUMBER ||
-        process.env.BOSS_WHATSAPP_NUMBER ||
-        process.env.OWNER_PHONE ||
-        process.env.BOSS_PHONE ||
-        ""
-      ).replace(/\D/g, "");
+      if (!cleanSender && !replyJid) return;
 
-      if (!ownerPhone || !cleanSender) return;
+      // Do not record if the sender is Boss himself or the bot's own number
+      if (this.dedicatedPhone && cleanSender && cleanSender.slice(-10) === this.dedicatedPhone.replace(/\D/g, "").slice(-10)) return;
+      if (cleanSender && this.isOwnerSender(cleanSender, senderName)) return;
 
-      // Do not alert if the sender is Boss himself or the bot's own number
-      if (cleanSender === ownerPhone || cleanSender.slice(-10) === ownerPhone.slice(-10)) return;
-      if (this.dedicatedPhone && cleanSender.slice(-10) === this.dedicatedPhone.replace(/\D/g, "").slice(-10)) return;
-      if (this.isOwnerSender(cleanSender, senderName)) return;
-
-      const senderLabel = senderName && !senderName.startsWith("+") 
-        ? `${senderName} (+${cleanSender})` 
-        : `+${cleanSender}`;
-
-      const alertCard = `📩 *Msg from ${senderLabel}:*\n"${(messageText || "").trim()}"`;
-
-      // Dispatch to Alert Desk Group (or fallback to Boss WhatsApp 1v1 if Desk unavailable)
       if (this.sock && this.isConnected) {
-        const relayed = await whatsappAlertDeskService.relayOutsiderMessageToDesk(this.sock, {
+        whatsappAlertDeskService.recordUserMessageForDeskSummary(this.sock, {
           senderName,
           senderPhone: cleanSender,
           text: messageText,
+          replyJid,
           isGroup: false,
+          onSentId: (id) => this.trackSentMessageId(id),
         });
-
-        if (!relayed) {
-          const ownerJid = `${ownerPhone}@s.whatsapp.net`;
-          const sent = await this.sock.sendMessage(ownerJid, { text: alertCard });
-          if (sent?.key?.id) {
-            this.botSentMessageIds.add(sent.key.id);
-          }
-        }
-        console.log(`[WhatsAppBot] 📩 Relayed incoming message from ${senderLabel} to Alert Desk.`);
       }
     } catch (err) {
-      console.warn("[WhatsAppBot] Failed to alert Boss of incoming message:", err);
+      console.warn("[WhatsAppBot] Failed to record incoming message for Desk summary:", err);
     }
   }
 
@@ -1733,6 +1711,7 @@ class WhatsAppBotService {
                           }
 
                           // Non-owner voice reply: Always respond in voice using Google Gemini TTS!
+                          this.alertOwnerIncomingMessage(senderName, senderPhone, `[Voice Note]: ${transcribed}`, replyJid).catch(() => {});
                           if (this.autoReplyEnabled && this.sock && this.isConnected) {
                             try {
                               const replyText = await whatsappAutoReplyEngine.generateSmartAutoReply(
@@ -1745,6 +1724,7 @@ class WhatsAppBotService {
                               );
 
                               if (replyText && replyText.trim()) {
+                                whatsappAlertDeskService.recordBotReplyForDeskSummary(replyJid, replyText);
                                 const { voiceBridgeService } = await import("./voiceBridgeService");
                                 const targetVoice = await voiceBridgeService.getBossGlobalVoice();
                                 const speechRes = await voiceBridgeService.generateSpeech(
@@ -1976,8 +1956,8 @@ class WhatsAppBotService {
               async (batch) => {
                 this.pendingBatchReadKeys.set(replyJid, batch.messageKeys);
                 try {
-                // Real-time relay alert to Boss WhatsApp
-                this.alertOwnerIncomingMessage(batch.senderName, batch.senderPhone, batch.combinedText).catch(() => {});
+                // Buffer into Friday Desk 10-minute idle session summary (never spam per-message alerts)
+                this.alertOwnerIncomingMessage(batch.senderName, batch.senderPhone, batch.combinedText, replyJid).catch(() => {});
 
                 // 0. Quoted Reply Interceptor (Swipe-to-transcribe on Voice Note or swipe-to-read)
                 if (batch.quotedMessage && batch.quotedMessage.isReply) {
@@ -2085,8 +2065,8 @@ class WhatsAppBotService {
               FAST_NON_OWNER_DEBOUNCE_MS
             );
           } else if (!isGroup && !isSenderOwner && this.sock && this.isConnected) {
-            // Auto-reply disabled: still alert Boss of incoming 1-on-1 message!
-            this.alertOwnerIncomingMessage(senderName, senderPhone, text).catch(() => {});
+            // Auto-reply disabled: still record into Friday Desk 10-minute idle summary!
+            this.alertOwnerIncomingMessage(senderName, senderPhone, text, replyJid).catch(() => {});
           } else if (isGroup && this.autoReplyEnabled && this.sock && this.isConnected) {
             // Group Mentions or Friday Desk Direct Owner Commands
             const botJid = this.sock?.user?.id || "";
@@ -2927,6 +2907,9 @@ class WhatsAppBotService {
 
     if (result?.key?.id) {
       this.trackSentMessageId(result.key.id);
+      if (!jid.endsWith("@g.us")) {
+        whatsappAlertDeskService.recordBotReplyForDeskSummary(jid, trimmed);
+      }
 
       // Record Friday's reply in whatsappHistoryEngine cache so chat context knows what Friday already said!
       const ts = Date.now();

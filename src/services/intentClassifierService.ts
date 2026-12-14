@@ -307,7 +307,7 @@ const INTENT_FUNCTION_DECLARATIONS = [
   },
   {
     name: "manage_girlfriend_mode",
-    description: "Activate or deactivate Virtual Girlfriend Mode for a specific contact/number or for Boss himself. Examples: 'gf mode on for 9876543210', 'Priya ke liye gf mode chalu karo', 'stop gf mode for 9876543210', 'gf mode band karo Priya ke liye', 'mera gf mode on karo', 'girlfriend mode band karo'.",
+    description: "Activate or deactivate Virtual Girlfriend Mode ONLY when Boss explicitly says 'gf mode', 'girlfriend mode', 'virtual gf', or 'mode b' (e.g. 'gf mode on for 9876543210', 'Priya ke liye gf mode chalu karo', 'stop gf mode for 9876543210'). NEVER trigger when Boss mentions his real girlfriend or teaches how to talk to a number.",
     parameters: {
       type: Type.OBJECT,
       properties: {
