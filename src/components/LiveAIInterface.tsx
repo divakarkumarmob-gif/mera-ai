@@ -39,6 +39,7 @@ import {
     BaileysToggle,
     TelegramBotCard,
     CyberSecurityCard,
+    GoogleSyncCard,
 } from './live/SettingsCards';
 import VoiceBiometricsManager from './live/VoiceBiometricsManager';
 import InstagramBotCard from './live/InstagramBotCard';
@@ -3720,6 +3721,9 @@ export default function LiveAIInterface({ onClose, isCallMode, callSession }: Li
 
                                             {/* Friday Instagram Direct Bot Card */}
                                             <InstagramBotCard />
+
+                                            {/* 🌐 Unified Google Ecosystem Sync Card */}
+                                            <GoogleSyncCard />
 
                                             {/* 🇮🇳 Friday Indian Cloud Telephony (+91 Vobiz Call Assistant) Card */}
                                             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-cyan-950/40 via-slate-900 to-indigo-950/40 border border-cyan-500/30 flex items-center justify-between">

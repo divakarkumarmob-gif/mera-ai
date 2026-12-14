@@ -5,6 +5,8 @@ export interface ContactEntry {
   name: string;
   phone: string;
   relation?: string;
+  email?: string;
+  googleResourceName?: string;
   dateAdded: string;
   timestamp: number;
 }
@@ -106,6 +108,16 @@ class ContactsService {
       console.warn("[Contacts] Firestore save warning, stored in-memory:", e?.message || e);
     }
 
+    // Background push to Google Contacts (if connected)
+    import("./googleSyncService")
+      .then(async ({ googleSyncService }) => {
+        const resourceName = await googleSyncService.pushContact(entry);
+        if (resourceName && !entry.googleResourceName) {
+          await this.attachGoogleMetadata(entry.id, { googleResourceName: resourceName });
+        }
+      })
+      .catch(() => {});
+
     return entry;
   }
 
@@ -124,6 +136,9 @@ class ContactsService {
     } catch (e: any) {
       console.warn("[Contacts] Firestore relation update warning:", e?.message || e);
     }
+    import("./googleSyncService")
+      .then(({ googleSyncService }) => googleSyncService.pushContact(contact))
+      .catch(() => {});
     return contact;
   }
 
@@ -236,6 +251,12 @@ class ContactsService {
         console.warn("[Contacts] Firestore delete warning:", err?.message || err);
       }
 
+      if (contact.googleResourceName) {
+        import("./googleSyncService")
+          .then(({ googleSyncService }) => googleSyncService.deleteGoogleContact(contact.googleResourceName!))
+          .catch(() => {});
+      }
+
       return { deleted: true, name: contact.name, phone: contact.phone };
     } catch {
       return { deleted: false };
@@ -310,6 +331,63 @@ class ContactsService {
       console.log(`[Contacts] Purged ${purgedCount} corrupted contact entries.`);
     }
     return purgedCount;
+  }
+
+  public async attachGoogleMetadata(
+    id: string,
+    meta: { googleResourceName?: string; email?: string }
+  ): Promise<void> {
+    const existing = this.inMemoryContacts.get(id);
+    if (existing) {
+      if (meta.googleResourceName) existing.googleResourceName = meta.googleResourceName;
+      if (meta.email) existing.email = meta.email;
+      this.inMemoryContacts.set(id, existing);
+    }
+    try {
+      const patch: Record<string, any> = {};
+      if (meta.googleResourceName) patch.googleResourceName = meta.googleResourceName;
+      if (meta.email) patch.email = meta.email;
+      if (Object.keys(patch).length > 0) {
+        await contactsCollection().doc(id).set(patch, { merge: true });
+      }
+    } catch {}
+  }
+
+  public async upsertFromGoogle(input: {
+    name: string;
+    phone: string;
+    relation?: string;
+    email?: string;
+    googleResourceName?: string;
+  }): Promise<ContactEntry> {
+    const cleanPhone = input.phone.replace(/[\s\-\(\)\+]/g, "").trim();
+    const last10 = cleanPhone.replace(/\D/g, "").slice(-10);
+    const normalizedPhone = last10.length === 10 ? `91${last10}` : cleanPhone;
+    const now = Date.now();
+    const id = input.googleResourceName
+      ? `gcon_${input.googleResourceName.replace(/[^a-zA-Z0-9_-]/g, "").slice(-20)}`
+      : Math.random().toString(36).substring(2, 9);
+
+    const entry: ContactEntry = {
+      id,
+      name: input.name.trim(),
+      phone: normalizedPhone,
+      relation: input.relation?.trim() || "",
+      email: input.email?.trim() || undefined,
+      googleResourceName: input.googleResourceName,
+      dateAdded: new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      timestamp: now,
+    };
+
+    this.inMemoryContacts.set(id, entry);
+    try {
+      await contactsCollection().doc(id).set({
+        ...entry,
+        nameLower: entry.name.toLowerCase(),
+        phoneLast10: last10,
+      });
+    } catch {}
+    return entry;
   }
 
   private stripInternal(data: FirebaseFirestore.DocumentData): ContactEntry {

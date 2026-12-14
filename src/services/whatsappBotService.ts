@@ -83,6 +83,7 @@ class WhatsAppBotService {
     }
   }
   private recentActiveJids: Set<string> = new Set();
+  private pendingBatchReadKeys: Map<string, any[]> = new Map();
   private pendingVoiceDebounce: Map<
     string,
     {
@@ -254,7 +255,11 @@ class WhatsAppBotService {
         if (this.sock && this.isConnected) {
           try {
             // 24/7 Active keep-alive presence handling (Sleep mode disabled)
-            if (whatsappGirlfriendEngine.hasActiveGirlfriendOnline()) {
+            if (
+              whatsappGirlfriendEngine.hasActiveGirlfriendOnline() ||
+              humanBotFirewallService.isOnlineSessionActive() ||
+              whatsappChatQueueEngine.hasAnyActiveChatQueue()
+            ) {
               await this.sock.sendPresenceUpdate("available");
             } else {
               // 24/7 Inbound Entropy: 35% chance to simulate a natural quick human browsing session
@@ -1910,6 +1915,7 @@ class WhatsAppBotService {
 
             // 3. MASTER BOSS FRIDAY ASSISTANT (Batch Debounced & Queued)
             if (!consumedByDailyUpdate && this.sock && this.isConnected) {
+              humanBotFirewallService.touchUserActivity(this.sock);
               whatsappChatQueueEngine.enqueue(
                 replyJid,
                 {
@@ -1923,19 +1929,25 @@ class WhatsAppBotService {
                   timestamp: Date.now(),
                 },
                 async (batch) => {
-                  await this.handleOwnerWhatsAppMessage(
-                    batch.senderName,
-                    batch.senderPhone,
-                    batch.combinedText,
-                    replyJid,
-                    batch.latestMessageKey,
-                    batch.quotedMessage
-                  ).catch((e) => console.error("[WhatsAppBot] Owner Master Friday error:", e));
+                  this.pendingBatchReadKeys.set(replyJid, batch.messageKeys);
+                  try {
+                    await this.handleOwnerWhatsAppMessage(
+                      batch.senderName,
+                      batch.senderPhone,
+                      batch.combinedText,
+                      replyJid,
+                      batch.latestMessageKey,
+                      batch.quotedMessage
+                    ).catch((e) => console.error("[WhatsAppBot] Owner Master Friday error:", e));
+                  } finally {
+                    this.pendingBatchReadKeys.delete(replyJid);
+                  }
                 }
               );
             }
           } else if (!isGroup && this.autoReplyEnabled && this.sock && this.isConnected) {
             // 1-on-1 Personal Chats (Batch Debounced & Queued with in-flight mutex)
+            humanBotFirewallService.touchUserActivity(this.sock);
             whatsappChatQueueEngine.enqueue(
               replyJid,
               {
@@ -1949,6 +1961,8 @@ class WhatsAppBotService {
                 timestamp: Date.now(),
               },
               async (batch) => {
+                this.pendingBatchReadKeys.set(replyJid, batch.messageKeys);
+                try {
                 // Real-time relay alert to Boss WhatsApp
                 this.alertOwnerIncomingMessage(batch.senderName, batch.senderPhone, batch.combinedText).catch(() => {});
 
@@ -2036,6 +2050,9 @@ class WhatsAppBotService {
                   );
                   return;
                 }
+                } finally {
+                  this.pendingBatchReadKeys.delete(replyJid);
+                }
               }
             );
           } else if (!isGroup && !isSenderOwner && this.sock && this.isConnected) {
@@ -2048,6 +2065,7 @@ class WhatsAppBotService {
             const isDeskGroup = whatsappAlertDeskService.isDeskGroup(remoteJid);
 
             if (isMentioned || (isDeskGroup && isSenderOwner)) {
+              humanBotFirewallService.touchUserActivity(this.sock);
               whatsappChatQueueEngine.enqueue(
                 remoteJid,
                 {
@@ -2061,29 +2079,34 @@ class WhatsAppBotService {
                   timestamp: Date.now(),
                 },
                 async (batch) => {
-                  if (batch.isFromOwner) {
-                    await this.handleOwnerWhatsAppMessage(
-                      batch.senderName,
-                      batch.senderPhone,
-                      batch.combinedText,
-                      remoteJid,
-                      batch.latestMessageKey,
-                      batch.quotedMessage
-                    ).catch((e) => console.error("[WhatsAppBot] Group Boss Friday error:", e));
-                  } else {
-                    await whatsappAutoReplyEngine.handleGroupMentionAutoReply(
-                      batch.senderName,
-                      batch.senderPhone,
-                      batch.combinedText,
-                      remoteJid,
-                      groupName || "Group",
-                      batch.latestMessageKey,
-                      batch.quotedMessage,
-                      (j, t, inT, k) => this.sendHumanLikeMessage(j, t, inT, k),
-                      (j, img, cap, k) => this.sendPhotoMessage(j, img, cap, k),
-                      this.getGroupSafeCommandsCard(),
-                      (j, rT, q, k) => this.handleQuotedMediaSummary(j, rT, q, k)
-                    ).catch((e) => console.error("[WhatsAppBot] Group Mention AI error:", e));
+                  this.pendingBatchReadKeys.set(remoteJid, batch.messageKeys);
+                  try {
+                    if (batch.isFromOwner) {
+                      await this.handleOwnerWhatsAppMessage(
+                        batch.senderName,
+                        batch.senderPhone,
+                        batch.combinedText,
+                        remoteJid,
+                        batch.latestMessageKey,
+                        batch.quotedMessage
+                      ).catch((e) => console.error("[WhatsAppBot] Group Boss Friday error:", e));
+                    } else {
+                      await whatsappAutoReplyEngine.handleGroupMentionAutoReply(
+                        batch.senderName,
+                        batch.senderPhone,
+                        batch.combinedText,
+                        remoteJid,
+                        groupName || "Group",
+                        batch.latestMessageKey,
+                        batch.quotedMessage,
+                        (j, t, inT, k) => this.sendHumanLikeMessage(j, t, inT, k),
+                        (j, img, cap, k) => this.sendPhotoMessage(j, img, cap, k),
+                        this.getGroupSafeCommandsCard(),
+                        (j, rT, q, k) => this.handleQuotedMediaSummary(j, rT, q, k)
+                      ).catch((e) => console.error("[WhatsAppBot] Group Mention AI error:", e));
+                    }
+                  } finally {
+                    this.pendingBatchReadKeys.delete(remoteJid);
                   }
                 }
               );
@@ -2824,10 +2847,16 @@ class WhatsAppBotService {
     const trimmed = formatted.trim();
     const recipientKey = jid.replace(/@.*$/, "");
 
+    const batchKeys = this.pendingBatchReadKeys.get(jid);
+    if (batchKeys) {
+      this.pendingBatchReadKeys.delete(jid);
+    }
+    const keysToRead = batchKeys && batchKeys.length > 0 ? batchKeys : messageKey;
+
     await humanBotFirewallService.simulateWhatsAppHumanTyping(
       this.sock,
       jid,
-      messageKey,
+      keysToRead,
       incomingText || "",
       trimmed
     );
@@ -3348,7 +3377,9 @@ class WhatsAppBotService {
 • \`@faceswap\` / \`@combine\` ➔ 2 photos ka Face Swap aur Style Fusion karein.
 
 📊 *4. EXCEL, SUMMARY & PRODUCTIVITY:*
-• \`@excel\` / \`@sheet\` ➔ Kisi bhi bill, receipt, ya table ki photo se instant Excel (.xlsx) file download karein!
+• \`/excel\` / \`@sheet\` ➔ Kisi bhi bill, receipt, ya table ki photo se instant Excel (.xlsx) file download karein!
+• \`/pdf <topic/text>\` ➔ Kisi bhi topic, notes ya quoted message se turant PDF (.pdf) banakar chat me bhejein!
+• \`/ncert <class subject ch page>\` / \`/ncertpdf <class subject ch>\` ➔ Bharat ki sabhi NCERT books (Class 1–12) ki full-page jankari & official PDF!
 • \`@summary\` / \`@catchup\` ➔ Current chat ya group ki complete summary.
 • \`@digest\` ➔ Personal catchup digest.
 • \`@web <url>\` ➔ Kisi bhi website/link ka instant executive summary.
@@ -3371,6 +3402,16 @@ class WhatsAppBotService {
 • \`@girlfriend <time>\` (e.g. \`@girlfriend 30 mins\`) ➔ 100% Private RAM-only girlfriend chat mode activate karein.
 • \`@girlfriend mode b <time>\` (e.g. \`@gf mode b 30m\`) ➔ 100% Uncensored Open-Talk Roleplay (Pollinations Zero-Filter Engine).
 • \`@normal\` ➔ Wapas normal Friday AI Assistant mode me switch karein.
+
+🌐 *8. GOOGLE ECOSYSTEM & MASTER CONTROL (BOSS):*
+• \`/gconnect\` / \`/gstatus\` / \`/gsync\` ➔ Google Account connect link, sync status aur 2-way sync (Calendar, Contacts, Tasks, Gmail, YouTube).
+• \`/gmail\` ➔ Unread Gmail inbox summary (natural me email bhejne ke liye bolein).
+• \`/expenses\` / \`/upi\` ➔ Gmail se UPI/Bank/Order receipts auto-sync & monthly kharcha summary.
+• \`/ytlib\` ➔ Synced YouTube playlists, liked videos & subscriptions.
+• \`/places\` ➔ Saved Google Maps places (directions/nearby places natural me poochein).
+• \`/daily5\` ➔ Daily 5 PM Pulse (Din, Festival, Top 5 News + Purani Baatein check-in; \`/daily5 am\` ya \`/daily5 pm\` se time badlein).
+• \`/human\` ➔ Natural human-like check-ins on WA + TG (\`/human 45\` se har 45 min, \`/human status\`, \`/human off\`).
+• \`/status\` / \`/control\` ➔ Full system health, WhatsApp/Telegram/Google status & remote control.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 💡 *Tip:* Aap natural bhasha me bhi bol sakte hain (e.g. _"Ram ko msg kar do"_, _"is bill ka excel bana do"_, _"photo ko sticker bana do"_). Friday automatically execute karegi! 👍`;
@@ -4049,6 +4090,7 @@ class WhatsAppBotService {
               senderName,
               senderId: senderPhone,
               chatId: replyJid,
+              isOwner: true,
               messageKey,
               sendVoiceFn: async (_t, audio, key, mimetype) => {
                 if (this.sock) {
@@ -4061,6 +4103,8 @@ class WhatsAppBotService {
                   await this.sock.sendMessage(replyJid, { image: mediaObj, caption }, { quoted: key || messageKey });
                 }
               },
+              sendDocumentFn: async (target, doc, fileName, caption) =>
+                this.sendDocumentMessage(target || replyJid, doc, fileName, caption, "application/pdf"),
             });
             if (toolRes && toolRes.status !== "unknown_tool") {
               const replyText =

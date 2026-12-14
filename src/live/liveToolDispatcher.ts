@@ -3349,6 +3349,153 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                   } catch (e: any) {
                     result = { success: false, message: `Entity dossier fetch failed: ${e?.message || e}` };
                   }
+                } else if (call.name === "get_google_sync_status") {
+                  try {
+                    result = await toolsEngine.getGoogleSyncStatus();
+                  } catch (e: any) {
+                    result = { success: false, message: `Google sync status fetch failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "sync_google_ecosystem") {
+                  try {
+                    const domains = Array.isArray(call.args?.domains) ? call.args.domains.map(String) : undefined;
+                    result = await toolsEngine.syncGoogleEcosystem(domains as any);
+                  } catch (e: any) {
+                    result = { success: false, message: `Google ecosystem sync failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "cancel_meeting") {
+                  try {
+                    result = await toolsEngine.cancelMeeting(String(call.args?.idOrTitle || ""));
+                  } catch (e: any) {
+                    result = { success: false, message: `Meeting cancel fail hui: ${e?.message || e}` };
+                  }
+                } else if (call.name === "get_youtube_account_library") {
+                  try {
+                    const library = await toolsEngine.getYouTubeAccountLibrary(Boolean(call.args?.refresh));
+                    result = library
+                      ? { success: true, library, message: `YouTube library synced: ${library.playlists.length} playlists, ${library.likedVideos.length} liked videos, ${library.subscriptions.length} subscriptions.` }
+                      : { success: false, message: "Google account connect nahi hai ya YouTube library unavailable hai." };
+                  } catch (e: any) {
+                    result = { success: false, message: `YouTube library fetch failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "sync_gmail_expenses_to_tracker") {
+                  try {
+                    result = await toolsEngine.syncGmailExpensesToTracker();
+                  } catch (e: any) {
+                    result = { success: false, message: `Gmail expense sync failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "save_google_map_place") {
+                  try {
+                    const { label, address, category } = call.args || {};
+                    result = await toolsEngine.saveGoogleMapPlace(
+                      String(label || ""),
+                      String(address || ""),
+                      category ? String(category) : undefined
+                    );
+                  } catch (e: any) {
+                    result = { success: false, message: `Place save fail hua: ${e?.message || e}` };
+                  }
+                } else if (call.name === "get_saved_map_places") {
+                  try {
+                    const places = await toolsEngine.getSavedGoogleMapPlaces();
+                    result = {
+                      success: true,
+                      count: places.length,
+                      places,
+                      message: places.length > 0
+                        ? `Boss, aapki ${places.length} saved places hain: ${places.map((p) => `${p.label} (${p.address})`).join(", ")}.`
+                        : "Abhi koi saved Google Map place nahi hai.",
+                    };
+                  } catch (e: any) {
+                    result = { success: false, message: `Saved places fetch failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "create_and_send_pdf") {
+                  try {
+                    const { pdfGeneratorService } = await import("../services/pdfGeneratorService");
+                    const pdfRes = await pdfGeneratorService.createPdf({
+                      title: call.args?.title ? String(call.args.title) : undefined,
+                      topicOrContent: String(call.args?.topicOrContent || ""),
+                    });
+                    const channel = String(call.args?.targetChannel || "whatsapp").toLowerCase();
+                    const caption = `📄 *${pdfRes.title}*`;
+
+                    if (channel === "telegram") {
+                      const { telegramBotService } = await import("../services/telegramBotService");
+                      const tgId = await telegramBotService.getOwnerOrLatestChatId();
+                      if (!tgId) {
+                        result = { success: false, message: "Telegram owner chat ID configured nahi hai." };
+                      } else {
+                        const tgRes = await telegramBotService.sendDocument(tgId, pdfRes.buffer, pdfRes.fileName, caption);
+                        result = {
+                          success: tgRes.success,
+                          fileName: pdfRes.fileName,
+                          message: tgRes.success
+                            ? `Boss, PDF "${pdfRes.fileName}" aapke Telegram par bhej diya gaya hai!`
+                            : `Telegram PDF send fail hua: ${tgRes.error}`,
+                        };
+                      }
+                    } else {
+                      const { contactsService } = await import("../services/contactsService");
+                      const { whatsappBotService } = await import("../services/whatsappBotService");
+                      const targetInput = String(call.args?.targetContactOrPhone || "boss").trim();
+                      const contact = await contactsService.findContact(targetInput);
+                      const phone = contact ? contact.phone : targetInput.replace(/[\s\-\(\)\+]/g, "");
+                      const waRes = await whatsappBotService.sendDocumentMessage(
+                        phone,
+                        pdfRes.buffer,
+                        pdfRes.fileName,
+                        caption,
+                        "application/pdf"
+                      );
+                      result = {
+                        success: waRes.success,
+                        fileName: pdfRes.fileName,
+                        message: waRes.success
+                          ? `Boss, PDF "${pdfRes.fileName}" ${contact?.name || phone} ke WhatsApp par bhej diya gaya hai!`
+                          : `WhatsApp PDF send fail hua: ${waRes.message}`,
+                      };
+                    }
+                  } catch (e: any) {
+                    result = { success: false, message: `PDF generation failed: ${e?.message || e}` };
+                  }
+                } else if (call.name === "ncert_textbook_lookup") {
+                  try {
+                    const { ncertTextbookService } = await import("../services/ncertTextbookService");
+                    const res = await ncertTextbookService.queryTextbook({
+                      question: String(call.args?.query || ""),
+                      classLevel: call.args?.classLevel ? Number(call.args.classLevel) : undefined,
+                      subject: call.args?.subject ? String(call.args.subject) : undefined,
+                      chapter: call.args?.chapter ? Number(call.args.chapter) : undefined,
+                      pageNumber: call.args?.pageNumber ? Number(call.args.pageNumber) : undefined,
+                    });
+
+                    if (call.args?.sendPdf && res.pdfBuffer && res.fileName) {
+                      const { contactsService } = await import("../services/contactsService");
+                      const { whatsappBotService } = await import("../services/whatsappBotService");
+                      const boss = await contactsService.findContact("boss");
+                      if (boss?.phone) {
+                        await whatsappBotService.sendDocumentMessage(
+                          boss.phone,
+                          res.pdfBuffer,
+                          res.fileName,
+                          `📚 *${res.book?.title || "NCERT"} — Chapter ${res.chapter || 1}*`,
+                          "application/pdf"
+                        ).catch(() => {});
+                      }
+                    }
+
+                    result = {
+                      success: res.success,
+                      source: res.source,
+                      book: res.book,
+                      chapter: res.chapter,
+                      pageNumber: res.pageNumber,
+                      pdfUrl: res.pdfUrl,
+                      readerUrl: res.readerUrl,
+                      message: res.message,
+                    };
+                  } catch (e: any) {
+                    result = { success: false, message: `NCERT lookup failed: ${e?.message || e}` };
+                  }
                 }
 
   } catch (err: any) {

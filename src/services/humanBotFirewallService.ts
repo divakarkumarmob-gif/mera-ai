@@ -21,7 +21,7 @@ export interface FirewallStats {
   };
 }
 
-class HumanBotFirewallService {
+export class HumanBotFirewallService {
   private lastReplyTimestamps = new Map<string, number>(); // platform:key -> timestamp
   private replyCountToday = new Map<string, { count: number; dateStr: string }>(); // platform:key -> {count, date}
   private hourlyCount = new Map<string, { count: number; hourKey: string }>(); // platform -> {count, hour}
@@ -655,67 +655,124 @@ class HumanBotFirewallService {
   }
 
   private goOfflineTimer: any = null;
+  private isPresenceCurrentlyOnline = false;
+  private presenceOnlineUntil = 0;
+
+  public static readonly NATURAL_IDLE_OFFLINE_MIN_MS = 3 * 60 * 1000; // 3 minutes
+  public static readonly NATURAL_IDLE_OFFLINE_MAX_MS = 5 * 60 * 1000; // 5 minutes
+
+  public isOnlineSessionActive(now = Date.now()): boolean {
+    return this.isPresenceCurrentlyOnline && now < this.presenceOnlineUntil;
+  }
+
+  public cancelScheduledOffline(): void {
+    if (this.goOfflineTimer) {
+      clearTimeout(this.goOfflineTimer);
+      this.goOfflineTimer = null;
+    }
+  }
 
   /**
-   * Schedules turning WhatsApp presence back to "unavailable" (Offline) after a natural pause.
+   * Keeps the WhatsApp online session alive while user is actively messaging,
+   * cancelling any pending offline timer and extending the 3-5 minute idle window.
    */
-  public scheduleGoOffline(sock: any, delayMs = 14000) {
-    if (this.goOfflineTimer) clearTimeout(this.goOfflineTimer);
+  public touchUserActivity(sock?: any): void {
+    this.cancelScheduledOffline();
+    if (this.isPresenceCurrentlyOnline) {
+      const extended = this.gaussianRandom(240000, 30000, HumanBotFirewallService.NATURAL_IDLE_OFFLINE_MIN_MS, HumanBotFirewallService.NATURAL_IDLE_OFFLINE_MAX_MS);
+      this.presenceOnlineUntil = Date.now() + extended;
+      if (sock) {
+        this.scheduleGoOffline(sock, extended);
+      }
+    }
+  }
+
+  /**
+   * Schedules turning WhatsApp presence back to "unavailable" (Offline) after
+   * 3 to 5 minutes of user inactivity (default Gaussian ~4 mins).
+   */
+  public scheduleGoOffline(sock: any, delayMs?: number) {
+    this.cancelScheduledOffline();
+    const effectiveDelay =
+      typeof delayMs === "number" && delayMs > 0
+        ? delayMs
+        : this.gaussianRandom(
+            240000,
+            30000,
+            HumanBotFirewallService.NATURAL_IDLE_OFFLINE_MIN_MS,
+            HumanBotFirewallService.NATURAL_IDLE_OFFLINE_MAX_MS
+          );
+    this.isPresenceCurrentlyOnline = true;
+    this.presenceOnlineUntil = Date.now() + effectiveDelay;
+
     this.goOfflineTimer = setTimeout(async () => {
       try {
+        const { whatsappChatQueueEngine } = await import("./whatsapp/whatsappChatQueueEngine");
+        if (whatsappChatQueueEngine.hasAnyActiveChatQueue()) {
+          // User is still actively sending/receiving — defer going offline cleanly
+          this.scheduleGoOffline(sock);
+          return;
+        }
+        this.isPresenceCurrentlyOnline = false;
+        this.presenceOnlineUntil = 0;
         if (sock && sock.sendPresenceUpdate) {
           await sock.sendPresenceUpdate("unavailable");
-          console.log("[HumanFirewall] WhatsApp presence automatically switched to OFFLINE (Natural human close).");
+          console.log(`[HumanFirewall] WhatsApp presence automatically switched to OFFLINE after ${Math.round(effectiveDelay / 60000)}m natural idle.`);
         }
       } catch {}
-    }, delayMs);
+    }, effectiveDelay);
   }
 
   /**
    * WhatsApp Human Simulator:
-   * 1. Remains OFFLINE during initial reading period.
-   * 2. Switches to ONLINE ('available') when opening chat.
-   * 3. Marks message as read (blue ticks).
-   * 4. Shows "composing" (typing...) with 0.5s word gaps & typo-backspace simulation.
-   * 5. Brief tap pause, sends message.
-   * 6. Automatically switches back to OFFLINE ('unavailable') after 14s of inactivity.
-   */
-  /**
-   * WhatsApp Human Simulator:
-   * 1. Remains OFFLINE during initial reading period (Gaussian delayed).
-   * 2. Switches to ONLINE ('available') when opening chat.
-   * 3. Marks message as read (blue ticks) after natural reaction.
-   * 4. Shows "composing" (typing...) with Gaussian word gaps & typo-backspace simulation.
-   * 5. Brief tap pause (Gaussian), sends message.
-   * 6. Automatically switches back to OFFLINE ('unavailable') after natural inactivity window.
+   * 1. If currently offline, waits natural reading pause before coming ONLINE ('available').
+   *    If ALREADY online in an active 3-5 min session, stays ONLINE without offline pause.
+   * 2. Marks ALL batched incoming messages in this turn as read (blue ticks) together.
+   * 3. Shows "composing" (typing...) with Gaussian word gaps & typo-backspace simulation.
+   * 4. Brief tap pause, sends message.
+   * 5. Keeps presence ONLINE and auto-switches back to OFFLINE ('unavailable') only after
+   *    3 to 5 minutes of user inactivity.
    */
   public async simulateWhatsAppHumanTyping(
     sock: any,
     jid: string,
-    messageKey: any,
+    messageKeyOrKeys: any,
     incomingText: string,
     replyText: string
   ): Promise<void> {
     if (!sock) return;
 
     const { readDelayMs, typingDelayMs } = this.calculateHumanDelays(incomingText, replyText);
+    const keysToRead = Array.isArray(messageKeyOrKeys)
+      ? messageKeyOrKeys.filter(Boolean)
+      : messageKeyOrKeys
+      ? [messageKeyOrKeys]
+      : [];
 
     try {
-      // 1. Reading pause while still OFFLINE (Simulating lockscreen/notification preview reading)
-      await this.sleep(readDelayMs);
+      // Cancel any pending offline timer as soon as we start responding
+      this.cancelScheduledOffline();
 
-      // 2. Open WhatsApp -> Go ONLINE
+      // 1. Reading pause while offline ONLY when opening WhatsApp fresh from offline
+      if (!this.isPresenceCurrentlyOnline) {
+        await this.sleep(readDelayMs);
+      }
+
+      // 2. Ensure WhatsApp is ONLINE ('available')
+      this.isPresenceCurrentlyOnline = true;
       if (sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("available").catch(() => {});
       }
 
-      // 3. Mark as Read (Blue ticks appear when chat opens)
-      if (messageKey && sock.readMessages) {
-        await sock.readMessages([messageKey]).catch(() => {});
+      // 3. Mark ALL messages in the batch as Read (Blue ticks appear together)
+      if (keysToRead.length > 0 && sock.readMessages) {
+        await sock.readMessages(keysToRead).catch(() => {});
       }
 
-      // 4. Human thinking & reaction pause after opening chat (Gaussian mean 850ms, std 180ms)
-      const thinkingDelay = this.gaussianRandom(850, 180, 500, 1400);
+      // 4. Human thinking & reaction pause after reading
+      const thinkingDelay = this.isOnlineSessionActive()
+        ? this.gaussianRandom(550, 140, 300, 950)
+        : this.gaussianRandom(850, 180, 500, 1400);
       await this.sleep(thinkingDelay);
 
       // 5. Presence "composing" (Shows 'typing...' to sender)
@@ -726,15 +783,20 @@ class HumanBotFirewallService {
       // 6. Typing duration pause (Includes Gaussian word gaps and typo-backspaces)
       await this.sleep(typingDelayMs);
 
-      // 7. Presence "paused" (Brief pause before hitting Send button: Gaussian mean 450ms, std 80ms)
+      // 7. Presence "paused" (Brief pause before hitting Send button)
       if (sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("paused", jid).catch(() => {});
       }
       const preSendPause = this.gaussianRandom(450, 80, 300, 700);
       await this.sleep(preSendPause);
 
-      // 8. Auto-schedule returning to OFFLINE after natural inactivity (Gaussian 12s - 20s)
-      const offlineDelay = this.gaussianRandom(15000, 2500, 10000, 22000);
+      // 8. Auto-schedule returning to OFFLINE after natural 3-5 minute inactivity (180s - 300s)
+      const offlineDelay = this.gaussianRandom(
+        240000,
+        30000,
+        HumanBotFirewallService.NATURAL_IDLE_OFFLINE_MIN_MS,
+        HumanBotFirewallService.NATURAL_IDLE_OFFLINE_MAX_MS
+      );
       this.scheduleGoOffline(sock, offlineDelay);
     } catch (e) {
       console.warn("[HumanFirewall] WhatsApp presence simulation notice:", e);
@@ -743,12 +805,8 @@ class HumanBotFirewallService {
 
   /**
    * Human Entropy (Inbound Simulation):
-   * Emulates a real human unlocking the phone and checking WhatsApp periodically:
-   * 1. Briefly goes 'available' (Online).
-   * 2. Scrolls through recent active chats, subscribes to contact presence, checks statuses/profile previews.
-   * 3. Idles naturally for 8s-22s (mimicking human reading/scrolling chat history & status feed).
-   * 4. Switches back to 'unavailable' (Offline).
-   * Active 24/7 (Sleep hours disabled).
+   * Emulates a real human unlocking the phone and checking WhatsApp periodically.
+   * Skips flipping back to offline if an active 3-5 min user chat session is open.
    */
   public async simulateWhatsAppInboundEntropy(sock: any, knownJids: string[] = []): Promise<void> {
     if (!sock) return;
@@ -794,10 +852,10 @@ class HumanBotFirewallService {
       const browseDuration = this.gaussianRandom(6000, 1500, 3500, 10000);
       await this.sleep(browseDuration);
 
-      if (sock.sendPresenceUpdate) {
+      if (!this.isOnlineSessionActive() && sock.sendPresenceUpdate) {
         await sock.sendPresenceUpdate("unavailable").catch(() => {});
       }
-      console.log("[HumanFirewall] 📱 Human Entropy: WhatsApp chat scrolling concluded, back to offline.");
+      console.log("[HumanFirewall] 📱 Human Entropy: WhatsApp chat scrolling concluded.");
     } catch (e) {
       console.warn("[HumanFirewall] Notice in inbound entropy session:", e);
     }

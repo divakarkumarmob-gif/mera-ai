@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { google } from "googleapis";
+import { googleAuthService } from "./googleAuthService";
 
 export interface EmailSummaryResult {
   success: boolean;
@@ -38,16 +39,8 @@ export interface SendEmailResult {
  * read the inbox, instead of returning fixed sample emails.
  */
 class GmailVoiceAssistant {
-  private getOAuthClient() {
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-    const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
-
-    if (!clientId || !clientSecret || !refreshToken) return null;
-
-    const client = new google.auth.OAuth2(clientId, clientSecret);
-    client.setCredentials({ refresh_token: refreshToken });
-    return client;
+  private async getOAuthClient() {
+    return googleAuthService.getOAuthClient();
   }
 
   private getTransporter() {
@@ -68,7 +61,7 @@ class GmailVoiceAssistant {
   }
 
   public async summarizeInbox(): Promise<EmailSummaryResult> {
-    const auth = this.getOAuthClient();
+    const auth = await this.getOAuthClient();
     if (!auth) {
       console.error("[GmailAssistant] GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN not configured.");
       return {
@@ -174,7 +167,7 @@ class GmailVoiceAssistant {
     }
 
     // 2. Try Gmail API
-    const auth = this.getOAuthClient();
+    const auth = await this.getOAuthClient();
     if (auth) {
       try {
         const gmail = google.gmail({ version: "v1", auth });

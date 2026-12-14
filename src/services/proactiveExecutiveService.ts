@@ -442,6 +442,11 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
   private static readonly UNANSWERED_SCAN_INTERVAL_MS = 60 * 60 * 1000;
   private cronIntervalTimer: any = null;
   private lastBriefingDateStr: string = "";
+  private lastDaily5PmDateStr: string = "";
+  private daily5PmEnabled: boolean = true;
+  private daily5PmHour: number = 17; // 5:00 PM IST default
+  private daily5PmMinute: number = 0;
+  private daily5PmMemoryCursor: number = 0;
   private lastNightlyCleanupDateStr: string = "";
   private lastUnansweredAlertTs: number = 0;
   private lastUnansweredCheckTs: number = 0;
@@ -458,6 +463,11 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
         if (snap.exists) {
           const d = snap.data() || {};
           if (typeof d.lastBriefingDateStr === "string") this.lastBriefingDateStr = d.lastBriefingDateStr;
+          if (typeof d.lastDaily5PmDateStr === "string") this.lastDaily5PmDateStr = d.lastDaily5PmDateStr;
+          if (typeof d.daily5PmEnabled === "boolean") this.daily5PmEnabled = d.daily5PmEnabled;
+          if (typeof d.daily5PmHour === "number") this.daily5PmHour = d.daily5PmHour;
+          if (typeof d.daily5PmMinute === "number") this.daily5PmMinute = d.daily5PmMinute;
+          if (typeof d.daily5PmMemoryCursor === "number") this.daily5PmMemoryCursor = d.daily5PmMemoryCursor;
           if (typeof d.lastNightlyCleanupDateStr === "string") this.lastNightlyCleanupDateStr = d.lastNightlyCleanupDateStr;
           if (typeof d.lastUnansweredAlertTs === "number") this.lastUnansweredAlertTs = d.lastUnansweredAlertTs;
         }
@@ -477,6 +487,11 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
       await db.collection("systemState").doc("proactiveExecutive").set(
         {
           lastBriefingDateStr: this.lastBriefingDateStr,
+          lastDaily5PmDateStr: this.lastDaily5PmDateStr,
+          daily5PmEnabled: this.daily5PmEnabled,
+          daily5PmHour: this.daily5PmHour,
+          daily5PmMinute: this.daily5PmMinute,
+          daily5PmMemoryCursor: this.daily5PmMemoryCursor,
           lastNightlyCleanupDateStr: this.lastNightlyCleanupDateStr,
           lastUnansweredAlertTs: this.lastUnansweredAlertTs,
           updatedAt: accurateTimeService.now().getTime(),
@@ -488,11 +503,258 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
 
   public resetDaemonStateForTest(): void {
     this.lastBriefingDateStr = "";
+    this.lastDaily5PmDateStr = "";
+    this.daily5PmEnabled = true;
+    this.daily5PmHour = 17;
+    this.daily5PmMinute = 0;
+    this.daily5PmMemoryCursor = 0;
     this.lastNightlyCleanupDateStr = "";
     this.lastUnansweredAlertTs = 0;
     this.lastUnansweredCheckTs = 0;
     this.isStateHydrated = false;
     this.stateHydratePromise = null;
+  }
+
+  public async getDaily5PmConfig(): Promise<{
+    enabled: boolean;
+    hour: number;
+    minute: number;
+    formattedTime: string;
+    lastSentDate: string;
+  }> {
+    await this.ensureStateHydrated();
+    const h12 = this.daily5PmHour % 12 === 0 ? 12 : this.daily5PmHour % 12;
+    const ampm = this.daily5PmHour >= 12 ? "PM" : "AM";
+    const mm = String(this.daily5PmMinute).padStart(2, "0");
+    return {
+      enabled: this.daily5PmEnabled,
+      hour: this.daily5PmHour,
+      minute: this.daily5PmMinute,
+      formattedTime: `${h12}:${mm} ${ampm} IST`,
+      lastSentDate: this.lastDaily5PmDateStr,
+    };
+  }
+
+  public async configureDaily5PmDigest(options: {
+    enabled?: boolean;
+    hour?: number;
+    minute?: number;
+  }): Promise<{
+    enabled: boolean;
+    hour: number;
+    minute: number;
+    formattedTime: string;
+    message: string;
+  }> {
+    await this.ensureStateHydrated();
+    if (typeof options.enabled === "boolean") this.daily5PmEnabled = options.enabled;
+    if (typeof options.hour === "number" && options.hour >= 0 && options.hour <= 23) {
+      this.daily5PmHour = Math.floor(options.hour);
+    }
+    if (typeof options.minute === "number" && options.minute >= 0 && options.minute <= 59) {
+      this.daily5PmMinute = Math.floor(options.minute);
+    }
+    await this.persistDaemonState();
+    const cfg = await this.getDaily5PmConfig();
+    return {
+      ...cfg,
+      message: cfg.enabled
+        ? `⏰ Daily Pulse active hai! Har roz *${cfg.formattedTime}* par aapko din, festival, top 5 news aur purani baatein WhatsApp par bhejungi.`
+        : `⏸️ Daily Pulse (${cfg.formattedTime}) pause kar diya gaya hai.`,
+    };
+  }
+
+  /**
+   * Builds the Daily 5 PM (or configured time) Boss Pulse:
+   * 1. Kaun sa din aur date hai (IST)
+   * 2. Aaj / upcoming kaun sa festival hai
+   * 3. Top 5 India News headlines
+   * 4. Purani baatein / memory follow-up question for Boss
+   */
+  public async generateDaily5PmPulse(nowMs: number = accurateTimeService.now().getTime()): Promise<string> {
+    const nowDate = new Date(nowMs);
+    const istDateIso = nowDate.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const dayEn = nowDate.toLocaleDateString("en-US", { timeZone: "Asia/Kolkata", weekday: "long" });
+    const hindiDayMap: Record<string, string> = {
+      Sunday: "रविवार",
+      Monday: "सोमवार",
+      Tuesday: "मंगलवार",
+      Wednesday: "बुधवार",
+      Thursday: "गुरुवार",
+      Friday: "शुक्रवार",
+      Saturday: "शनिवार",
+    };
+    const dayHi = hindiDayMap[dayEn] || "";
+    const fullDateStr = nowDate.toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+    const istTimeStr = nowDate.toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+    const istYear = Number(istDateIso.split("-")[0]) || 2026;
+
+    // 1. Festival lookup
+    let festivalSection = "• Aaj koi pramukh festival listed nahi hai.";
+    try {
+      const { publicApisService } = await import("./publicApisService");
+      const festRes = await publicApisService.getUpcomingFestivalsAndHolidays(undefined, istYear);
+      const upcoming: any[] = festRes?.upcomingFestivals || [];
+      const todayFest = upcoming.find((f) => f.date === istDateIso || f.isToday);
+      const nextFest = upcoming.find((f) => f.date > istDateIso) || festRes?.nextFestival;
+
+      if (todayFest) {
+        festivalSection = `🎉 *Aaj ka Festival:* *${todayFest.name}* (${todayFest.hindiName || ""}) — _${todayFest.description || "Shubhkamnayein Boss!"}_`;
+        if (nextFest && nextFest.date !== todayFest.date) {
+          festivalSection += `\n• *Agla Tyohar:* ${nextFest.name} (${nextFest.formattedDate || nextFest.date}, ${nextFest.timingLabel || ""})`;
+        }
+      } else if (nextFest) {
+        festivalSection = `• Aaj koi special festival nahi hai.\n• *Agla Bada Tyohar:* *${nextFest.name}* (${nextFest.hindiName || ""}) — ${nextFest.formattedDate || nextFest.date} (${nextFest.timingLabel || ""})`;
+      }
+    } catch {
+      festivalSection = "• Festival data abhi fetch nahi ho paya.";
+    }
+
+    // 2. Top 5 News
+    let newsLines: string[] = [];
+    try {
+      const { newsService } = await import("./newsService");
+      const newsRes = await newsService.getLatestNews(undefined, "top", "in", "en", 5);
+      const articles = (newsRes?.articles || []).slice(0, 5);
+      newsLines = articles.map(
+        (a: any, idx: number) => `${idx + 1}. ${a.title}${a.source ? ` _(${a.source})_` : ""}`
+      );
+    } catch {}
+
+    if (newsLines.length === 0) {
+      try {
+        const { publicApisService } = await import("./publicApisService");
+        const fallbackNews = await publicApisService.getIndianNews("top");
+        const articles = (fallbackNews?.articles || []).slice(0, 5);
+        newsLines = articles.map((a: any, idx: number) => `${idx + 1}. ${a.title}`);
+      } catch {}
+    }
+
+    const newsSection =
+      newsLines.length > 0
+        ? newsLines.join("\n")
+        : "• Abhi live news headlines fetch nahi ho paayin.";
+
+    // 3. Purani baatein / old memory follow-up question
+    const memoryCandidates: Array<{ label: string; text: string }> = [];
+    try {
+      const { unifiedMemoryService } = await import("./unifiedMemoryService");
+      const facts = await unifiedMemoryService.listAllFacts().catch(() => []);
+      for (const f of facts) {
+        if (f?.fact && String(f.fact).trim().length > 6) {
+          memoryCandidates.push({ label: f.category || "Memory", text: String(f.fact).trim() });
+        }
+      }
+      const timeline = unifiedMemoryService.getCrossChannelTimeline?.(20) || [];
+      for (const t of timeline) {
+        if (t?.speaker === "Boss" && t?.text && t.text.trim().length > 10) {
+          memoryCandidates.push({ label: `Recent ${t.channel} chat`, text: t.text.trim() });
+        }
+      }
+    } catch {}
+
+    try {
+      const { memoryEngine } = await import("./memoryEngine");
+      const cached = await memoryEngine.getCachedVaultAndPinned().catch(() => ({ vault: [], pinned: [] }));
+      for (const v of cached.vault || []) {
+        if (v?.exactFact) memoryCandidates.push({ label: "Vault", text: String(v.exactFact).trim() });
+      }
+      for (const p of cached.pinned || []) {
+        if (p?.fact) memoryCandidates.push({ label: "Pinned", text: String(p.fact).trim() });
+      }
+    } catch {}
+
+    try {
+      const { dailyUpdateService, resolveRelativeDateIST } = await import("./dailyUpdateService");
+      const yesterdayDate = resolveRelativeDateIST("yesterday");
+      const yesterdayUpdate = await dailyUpdateService.getUpdateForDate(yesterdayDate);
+      if (yesterdayUpdate?.text) {
+        memoryCandidates.push({ label: `Yesterday (${yesterdayDate})`, text: String(yesterdayUpdate.text).trim() });
+      }
+      const awaiting = await dailyUpdateService.getQuestionsAwaitingDK().catch(() => []);
+      for (const q of awaiting) {
+        if (q?.question) {
+          memoryCandidates.push({
+            label: `Pending from ${q.senderName || "Contact"}`,
+            text: `${q.senderName || "Someone"} asked: ${q.question}`,
+          });
+        }
+      }
+    } catch {}
+
+    let selectedMemory: { label: string; text: string } | null = null;
+    if (memoryCandidates.length > 0) {
+      const idx = this.daily5PmMemoryCursor % memoryCandidates.length;
+      this.daily5PmMemoryCursor = (this.daily5PmMemoryCursor + 1) % memoryCandidates.length;
+      selectedMemory = memoryCandidates[idx];
+    }
+
+    let oldMemoryQuestion =
+      "Boss, aaj din kaisa raha? Koi purana kaam ya plan jo pending tha — us par kya progress hui?";
+    if (selectedMemory) {
+      oldMemoryQuestion = `Boss, pichli baar aapne yeh baat share ki thi: _"${selectedMemory.text.slice(0, 180)}"_\nIske baare me kya update hai — aage kya hua?`;
+
+      if (geminiKeyPoolService.hasAvailableKey()) {
+        try {
+          const { client } = geminiKeyPoolService.getOptimalClient({ priority: "background" });
+          const qPrompt = `You are Friday, Boss DK's warm and intelligent AI assistant.
+Based on this saved old memory/conversation of Boss:
+"[${selectedMemory.label}] ${selectedMemory.text}"
+Write ONE short, warm, natural Hinglish follow-up question (max 2 sentences) asking Boss about it ("purani baatein yaad dilana aur update poochna"). Do not invent facts.`;
+          const res = await client.models.generateContent({
+            model: "gemini-3.5-flash",
+            contents: qPrompt,
+          });
+          if (res.text && res.text.trim().length > 10) {
+            oldMemoryQuestion = res.text.trim();
+          }
+        } catch {}
+      }
+    }
+
+    return [
+      `🕔 *FRIDAY DAILY 5:00 PM PULSE* ⚡`,
+      `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+      `📅 *Aaj ka Din:* *${dayEn}${dayHi ? ` (${dayHi})` : ""}*, ${fullDateStr} _(${istTimeStr} IST)_`,
+      ``,
+      `🎊 *Festival / Tyohar Update:*`,
+      festivalSection,
+      ``,
+      `📰 *Top 5 News Headlines:*`,
+      newsSection,
+      ``,
+      `💭 *Purani Baatein & Check-In:*`,
+      oldMemoryQuestion,
+      `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+      `_Reply karke bataiye Boss, main update yaad rakh lungi!_ ✨`,
+    ].join("\n");
+  }
+
+  public async triggerDaily5PmPulseNow(nowMs: number = accurateTimeService.now().getTime()): Promise<{
+    success: boolean;
+    message: string;
+  }> {
+    await this.ensureStateHydrated();
+    const istDateStr = new Date(nowMs).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const text = await this.generateDaily5PmPulse(nowMs);
+    this.lastDaily5PmDateStr = istDateStr;
+    await this.persistDaemonState();
+    await this.broadcastToBoss(text);
+    try {
+      const { unifiedMemoryService } = await import("./unifiedMemoryService");
+      unifiedMemoryService.recordCrossChannelTurn?.("whatsapp", "Friday", text);
+    } catch {}
+    return { success: true, message: text };
   }
 
   public startBackgroundExecutiveCronDaemon(): void {
@@ -535,6 +797,26 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
       await this.broadcastToBoss(briefingText);
     }
 
+    // 1a. Daily 5 PM (configurable) Pulse: Day, Festival, Top 5 News & Purani Baatein Check-In
+    const currentTotalMinutes = hour * 60 + minute;
+    const targetTotalMinutes = this.daily5PmHour * 60 + this.daily5PmMinute;
+    if (
+      this.daily5PmEnabled &&
+      currentTotalMinutes >= targetTotalMinutes &&
+      currentTotalMinutes <= targetTotalMinutes + 20 &&
+      this.lastDaily5PmDateStr !== istDateStr
+    ) {
+      this.lastDaily5PmDateStr = istDateStr;
+      stateChanged = true;
+      console.log(`[ProactiveExecutive] 🕔 Triggering Daily 5 PM Pulse for ${istDateStr}...`);
+      const pulseText = await this.generateDaily5PmPulse(now.getTime());
+      await this.broadcastToBoss(pulseText);
+      try {
+        const { unifiedMemoryService } = await import("./unifiedMemoryService");
+        unifiedMemoryService.recordCrossChannelTurn?.("whatsapp", "Friday", pulseText);
+      } catch {}
+    }
+
     // 1b. Nightly Memory Consolidation & Duplicate Auto-Cleanup: 03:05 AM to 03:20 AM IST
     if (hour === 3 && minute >= 5 && minute <= 20 && this.lastNightlyCleanupDateStr !== istDateStr) {
       this.lastNightlyCleanupDateStr = istDateStr;
@@ -564,6 +846,11 @@ Format with crisp emoji bullet points, action items, and a powerful punchy daily
         await this.broadcastToBoss(`⚠️ *Unanswered Messages Reminder:*\n\n${res.formattedSummary}`);
       }
     }
+
+    // 3. Unified Google Ecosystem Background Sync (at most every 15 mins when connected)
+    import("./googleSyncService")
+      .then(({ googleSyncService }) => googleSyncService.syncIfDue(15 * 60_000))
+      .catch(() => {});
 
     if (stateChanged) {
       await this.persistDaemonState();

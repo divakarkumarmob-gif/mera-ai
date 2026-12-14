@@ -176,4 +176,52 @@ describe("HumanCompanionService (Memory, Weather & Care Check-Ins)", () => {
     expect(state.tgSent.length).toBe(1);
     expect(state.firestoreReads).toBe(readsBefore);
   });
+
+  it("supports ~75-min natural daytime pacing, theme diversity, and Boss frequency configuration", async () => {
+    const { humanCompanionService } = await import("../src/services/humanCompanionService");
+    const { semanticIntentEngine } = await import("../src/services/semanticIntentEngine");
+
+    const cfg = await humanCompanionService.configureCompanion({
+      enabled: true,
+      intervalMinutes: 75,
+      maxDailyCheckIns: 14,
+    });
+    expect(cfg.daytimeGapMinutes).toBe(75);
+    expect(cfg.maxDailyCheckIns).toBe(14);
+
+    // Trigger tomorrow at 2026-12-15 10:00 IST (04:30 UTC) — well past any earlier Boss activity
+    const t1 = Date.UTC(2026, 11, 15, 4, 30, 0);
+    const r1 = await humanCompanionService.triggerCompanionCheckIn({ nowMs: t1, force: true });
+    expect(r1.dispatched).toBe(true);
+    expect(state.waSent.length).toBe(1);
+    expect(state.tgSent.length).toBe(1);
+
+    // 40 mins later -> cooldown still active
+    const rEarly = await humanCompanionService.tick(t1 + 40 * 60 * 1000);
+    expect(rEarly.dispatched).toBe(false);
+    expect(rEarly.reason).toBe("cooldown_active");
+
+    // 80 mins later (11:20 IST) -> fires naturally on BOTH WhatsApp & Telegram without waiting 3 hours!
+    const r2 = await humanCompanionService.tick(t1 + 80 * 60 * 1000);
+    expect(r2.dispatched).toBe(true);
+    expect(r2.theme).not.toBe(r1.theme);
+    expect(state.waSent.length).toBe(2);
+    expect(state.tgSent.length).toBe(2);
+
+    // Boss can adjust interval via WhatsApp tool; non-owner is blocked
+    const denied = await semanticIntentEngine.executeTool(
+      "manage_human_companion",
+      { action: "disable" },
+      { channel: "whatsapp", senderName: "Guest", chatId: "91000@s.whatsapp.net", isOwner: false }
+    );
+    expect(denied.success).toBe(false);
+
+    const updated = await semanticIntentEngine.executeTool(
+      "manage_human_companion",
+      { action: "set_frequency", intervalMinutes: 45 },
+      { channel: "whatsapp", senderName: "Boss DK", chatId: "919315570187@s.whatsapp.net", isOwner: true }
+    );
+    expect(updated.success).toBe(true);
+    expect(updated.daytimeGapMinutes).toBe(45);
+  });
 });

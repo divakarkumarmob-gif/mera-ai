@@ -2543,12 +2543,15 @@ This format MUST be used:
                   channel: "telegram",
                   senderName,
                   chatId,
+                  isOwner,
                   sendVoiceFn: async (_t, audio) => {
                     await this.sendVoice(Number(chatId), audio);
                   },
                   sendPhotoFn: async (_t, img, cap) => {
                     await this.sendPhoto(Number(chatId), img, cap);
                   },
+                  sendDocumentFn: async (target, doc, fileName, cap) =>
+                    this.sendDocument(Number(target || chatId), doc, fileName, cap),
                 }),
                 15000
               );
@@ -3755,6 +3758,68 @@ This format MUST be used:
         }
         return;
       }
+    }
+
+    // 2.4b Handle /pdf command on Telegram (generate & send real PDF document)
+    if (/^\/pdf(?:\s|$)/i.test(text.trim())) {
+      const arg = text.trim().replace(/^\/pdf\s*/i, "").trim();
+      const quotedText = msg.reply_to_message?.text || msg.reply_to_message?.caption || "";
+      const topicOrContent = quotedText ? (arg ? `${arg}\n\n${quotedText}` : quotedText) : arg;
+      if (!topicOrContent) {
+        await this.sendMessage(
+          chatId,
+          "📄 PDF banane ke liye topic ya text likhein (e.g. `/pdf Newton's Laws`) ya kisi message par reply karke `/pdf` bhejein!"
+        );
+        return;
+      }
+      try {
+        await this.sendChatAction(chatId, "upload_document");
+        const { pdfGeneratorService } = await import("./pdfGeneratorService");
+        const pdfRes = await pdfGeneratorService.createPdf({
+          title: quotedText && arg ? arg : undefined,
+          topicOrContent,
+          useAiExpansion: !quotedText,
+        });
+        await this.sendDocument(
+          chatId,
+          pdfRes.buffer,
+          pdfRes.fileName,
+          `📄 *${pdfRes.title}*`
+        );
+      } catch (e: any) {
+        await this.sendMessage(chatId, `❌ PDF generate karne me error: ${e?.message || e}`);
+      }
+      return;
+    }
+
+    // 2.4c Handle /ncert & /ncertpdf on Telegram (Class 1-12 full-page NCERT reader + official PDF)
+    if (/^\/(?:ncertpdf|ncert)(?:\s|$)/i.test(text.trim())) {
+      const wantPdf = /^\/ncertpdf\b/i.test(text.trim());
+      const query = text.trim().replace(/^\/(?:ncertpdf|ncert)\s*/i, "").trim();
+      if (!query) {
+        await this.sendMessage(
+          chatId,
+          "📚 *NCERT Full-Page Reader (Classes 1–12):*\nUse: `/ncert 12 biology ch 2 page 5` ya `/ncertpdf 10 science ch 6`"
+        );
+        return;
+      }
+      try {
+        await this.sendChatAction(chatId, wantPdf ? "upload_document" : "typing");
+        const { ncertTextbookService } = await import("./ncertTextbookService");
+        const res = await ncertTextbookService.queryTextbook(query);
+        if (wantPdf && res.pdfBuffer && res.fileName) {
+          await this.sendDocument(
+            chatId,
+            res.pdfBuffer,
+            res.fileName,
+            `📚 *${res.book?.title || "NCERT"} — Chapter ${res.chapter || 1}*`
+          );
+        }
+        await this.sendMessage(chatId, res.message);
+      } catch (e: any) {
+        await this.sendMessage(chatId, `❌ NCERT lookup error: ${e?.message || e}`);
+      }
+      return;
     }
 
     // 2.5 Handle Incoming Voice Notes / Audio Messages (Live STT via Groq Whisper)

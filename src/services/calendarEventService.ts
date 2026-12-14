@@ -13,6 +13,8 @@ export interface CalendarEventItem {
   notes?: string;
   isCompleted: boolean;
   createdAt: string;
+  googleEventId?: string;
+  googleHtmlLink?: string;
 }
 
 const calendarCollection = () => db.collection("calendar_events");
@@ -134,6 +136,16 @@ class CalendarEventService {
         .catch(() => {});
     }
 
+    // Background 2-way push to Google Calendar (if connected)
+    import("./googleSyncService")
+      .then(async ({ googleSyncService }) => {
+        const gRes = await googleSyncService.pushCalendarEvent(event);
+        if (gRes?.googleEventId) {
+          await this.attachGoogleEventId(id, gRes.googleEventId, gRes.htmlLink);
+        }
+      })
+      .catch(() => {});
+
     const message = `Boss, meeting schedule ho gayi: "${cleanTitle}" [Time: ${cleanTime}, Duration: ${durationMinutes} mins]! Main meeting se pehle aapko alert de dungi.`;
 
     return {
@@ -179,9 +191,11 @@ class CalendarEventService {
     let foundId: string | null = null;
 
     // Check in memory cache
+    let deletedGoogleEventId: string | undefined;
     for (const [id, e] of this.inMemoryEvents.entries()) {
       if (id.toLowerCase() === target || e.title.toLowerCase().includes(target)) {
         foundId = id;
+        deletedGoogleEventId = e.googleEventId;
         e.isCompleted = true;
         break;
       }
@@ -195,6 +209,7 @@ class CalendarEventService {
         for (const doc of snap.docs) {
           const data = doc.data() as CalendarEventItem;
           if (doc.id.toLowerCase() === target || data.title?.toLowerCase().includes(target)) {
+            deletedGoogleEventId = data.googleEventId;
             await doc.ref.delete();
             foundId = doc.id;
             break;
@@ -207,10 +222,79 @@ class CalendarEventService {
 
     if (foundId) {
       this.inMemoryEvents.delete(foundId);
+      if (deletedGoogleEventId) {
+        import("./googleSyncService")
+          .then(({ googleSyncService }) => googleSyncService.deleteCalendarEvent(deletedGoogleEventId!))
+          .catch(() => {});
+      }
       return { success: true, message: `Meeting successfully cancel kar di gayi hai.` };
     }
 
     return { success: false, message: `Meeting "${idOrTitle}" nahi mili.` };
+  }
+
+  public async attachGoogleEventId(id: string, googleEventId: string, googleHtmlLink?: string): Promise<void> {
+    const existing = this.inMemoryEvents.get(id);
+    if (existing) {
+      existing.googleEventId = googleEventId;
+      if (googleHtmlLink) existing.googleHtmlLink = googleHtmlLink;
+      this.inMemoryEvents.set(id, existing);
+    }
+    try {
+      await calendarCollection().doc(id).set(
+        { googleEventId, ...(googleHtmlLink ? { googleHtmlLink } : {}) },
+        { merge: true }
+      );
+    } catch {}
+  }
+
+  public async upsertFromGoogle(input: {
+    googleEventId: string;
+    title: string;
+    eventTimestamp: number;
+    timeString: string;
+    durationMinutes: number;
+    locationOrLink?: string;
+    notes?: string;
+  }): Promise<CalendarEventItem> {
+    await this.ensureEventsHydrated();
+    for (const [id, existing] of this.inMemoryEvents.entries()) {
+      if (existing.googleEventId === input.googleEventId) {
+        const updated: CalendarEventItem = {
+          ...existing,
+          title: input.title,
+          eventTimestamp: input.eventTimestamp,
+          timeString: input.timeString,
+          durationMinutes: input.durationMinutes,
+          locationOrLink: input.locationOrLink ?? existing.locationOrLink,
+          notes: input.notes ?? existing.notes,
+        };
+        this.inMemoryEvents.set(id, updated);
+        try {
+          await calendarCollection().doc(id).set(updated, { merge: true });
+        } catch {}
+        return updated;
+      }
+    }
+
+    const id = `gcal_${input.googleEventId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || Math.random().toString(36).substring(2, 9)}`;
+    const item: CalendarEventItem = {
+      id,
+      title: input.title,
+      timeString: input.timeString,
+      eventTimestamp: input.eventTimestamp,
+      durationMinutes: input.durationMinutes,
+      locationOrLink: input.locationOrLink,
+      notes: input.notes,
+      isCompleted: false,
+      createdAt: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      googleEventId: input.googleEventId,
+    };
+    this.inMemoryEvents.set(id, item);
+    try {
+      await calendarCollection().doc(id).set(item);
+    } catch {}
+    return item;
   }
 
   /**

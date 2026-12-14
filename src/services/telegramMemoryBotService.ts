@@ -726,6 +726,7 @@ ${dialogueContext}
                   channel: "telegram",
                   chatId: String(chatId),
                   senderName: "Boss DK",
+                  isOwner: true,
                 }
               );
 

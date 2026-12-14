@@ -14,6 +14,7 @@ export interface ReminderItem {
   dueTimestamp: number;
   createdDate: string;
   isCompleted: boolean;
+  googleTaskId?: string;
 }
 
 export interface NoteItem {
@@ -161,6 +162,16 @@ class ToolsEngine {
         .catch(() => {});
     }
 
+    // Background push to Google Tasks (if connected)
+    import("./googleSyncService")
+      .then(async ({ googleSyncService }) => {
+        const taskId = await googleSyncService.pushTaskReminder(item);
+        if (taskId) {
+          await this.attachGoogleTaskId(item.id, taskId);
+        }
+      })
+      .catch(() => {});
+
     return item;
   }
 
@@ -202,10 +213,62 @@ class ToolsEngine {
     if (r) {
       r.isCompleted = true;
       this.inMemoryReminders.set(id, r);
+      if (r.googleTaskId) {
+        import("./googleSyncService")
+          .then(({ googleSyncService }) => googleSyncService.pushTaskReminder(r))
+          .catch(() => {});
+      }
     }
     try {
       await remindersCollection().doc(id).set({ isCompleted: true }, { merge: true });
     } catch {}
+  }
+
+  public async attachGoogleTaskId(id: string, googleTaskId: string): Promise<void> {
+    const r = this.inMemoryReminders.get(id);
+    if (r) {
+      r.googleTaskId = googleTaskId;
+      this.inMemoryReminders.set(id, r);
+    }
+    try {
+      await remindersCollection().doc(id).set({ googleTaskId }, { merge: true });
+    } catch {}
+  }
+
+  public async upsertReminderFromGoogle(input: {
+    googleTaskId: string;
+    title: string;
+    dueTimestamp: number;
+  }): Promise<ReminderItem> {
+    await this.ensureRemindersHydrated();
+    for (const [id, r] of this.inMemoryReminders.entries()) {
+      if (r.googleTaskId === input.googleTaskId) {
+        r.title = input.title;
+        r.dueTimestamp = input.dueTimestamp;
+        r.timeString = formatIstTime(input.dueTimestamp);
+        this.inMemoryReminders.set(id, r);
+        try {
+          await remindersCollection().doc(id).set(r, { merge: true });
+        } catch {}
+        return r;
+      }
+    }
+
+    const id = `gtask_${input.googleTaskId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 22) || Math.random().toString(36).substring(2, 9)}`;
+    const item: ReminderItem = {
+      id,
+      title: input.title,
+      timeString: formatIstTime(input.dueTimestamp),
+      dueTimestamp: input.dueTimestamp,
+      createdDate: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      isCompleted: false,
+      googleTaskId: input.googleTaskId,
+    };
+    this.inMemoryReminders.set(id, item);
+    try {
+      await remindersCollection().doc(id).set(item);
+    } catch {}
+    return item;
   }
 
   public async getNotes(): Promise<NoteItem[]> {
@@ -416,6 +479,41 @@ class ToolsEngine {
   public async getUpcomingMeetings() {
     const { calendarEventService } = await import("./calendarEventService");
     return await calendarEventService.getUpcomingMeetings();
+  }
+
+  public async cancelMeeting(idOrTitle: string) {
+    const { calendarEventService } = await import("./calendarEventService");
+    return await calendarEventService.cancelMeeting(idOrTitle);
+  }
+
+  public async syncGoogleEcosystem(domains?: Array<"calendar" | "contacts" | "tasks" | "youtube" | "gmail_expenses" | "maps_places">) {
+    const { googleSyncService } = await import("./googleSyncService");
+    return await googleSyncService.syncAll(domains);
+  }
+
+  public async getGoogleSyncStatus() {
+    const { googleSyncService } = await import("./googleSyncService");
+    return await googleSyncService.getFullStatus();
+  }
+
+  public async getYouTubeAccountLibrary(forceRefresh = false) {
+    const { googleSyncService } = await import("./googleSyncService");
+    return await googleSyncService.getYouTubeLibrary(forceRefresh);
+  }
+
+  public async syncGmailExpensesToTracker() {
+    const { googleSyncService } = await import("./googleSyncService");
+    return await googleSyncService.syncGmailExpenses();
+  }
+
+  public async saveGoogleMapPlace(label: string, addressOrQuery: string, category?: string) {
+    const { googleSyncService } = await import("./googleSyncService");
+    return await googleSyncService.saveMapPlace(label, addressOrQuery, category);
+  }
+
+  public async getSavedGoogleMapPlaces() {
+    const { googleSyncService } = await import("./googleSyncService");
+    return await googleSyncService.getSavedMapPlaces();
   }
 
   /**

@@ -124,6 +124,7 @@ async function startServer() {
 
     if (
       reqPath.startsWith("/api/app-key/") ||
+      reqPath === "/api/google/auth/callback" ||
       reqPath.startsWith("/api/gaming/freefire/helper/download") ||
       reqPath.startsWith("/api/instagram/webhook") ||
       reqPath.startsWith("/api/telegram/webhook") ||

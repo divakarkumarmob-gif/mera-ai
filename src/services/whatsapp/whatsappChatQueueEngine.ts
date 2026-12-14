@@ -14,6 +14,7 @@ export interface QueuedMessageItem {
 export interface QueuedBatch {
   combinedText: string;
   latestMessageKey: any;
+  messageKeys: any[];
   quotedMessage?: QuotedMessageContext | null;
   senderName: string;
   senderPhone: string;
@@ -39,9 +40,9 @@ export class WhatsAppChatQueueEngine {
   private chatQueues: Map<string, ChatQueueState> = new Map();
   private gcInterval: NodeJS.Timeout | null = null;
 
-  public static readonly DEFAULT_DEBOUNCE_MS = 3000; // 3 seconds window to collect rapid messages
+  public static readonly DEFAULT_DEBOUNCE_MS = 4000; // 4 seconds window to collect rapid messages
   public static readonly FAST_DEBOUNCE_MS = 400;     // For urgent single-word commands
-  public static readonly POST_PROCESSING_DRAIN_MS = 1200; // Delay before draining pending follow-ups
+  public static readonly POST_PROCESSING_DRAIN_MS = 2500; // Delay before draining pending follow-ups
 
   constructor() {
     // Periodic garbage collector: cleanup idle queues every 5 minutes
@@ -153,11 +154,13 @@ export class WhatsAppChatQueueEngine {
     // 2. Select latest message key and best quoted context
     const latestItem = items[items.length - 1];
     const latestKey = latestItem.messageKey;
+    const messageKeys = items.map((i) => i.messageKey).filter(Boolean);
     const bestQuoted = items.slice().reverse().find((i) => i.quotedMessage)?.quotedMessage || latestItem.quotedMessage;
 
     const batch: QueuedBatch = {
       combinedText,
       latestMessageKey: latestKey,
+      messageKeys,
       quotedMessage: bestQuoted,
       senderName: latestItem.senderName,
       senderPhone: latestItem.senderPhone,
@@ -207,6 +210,15 @@ export class WhatsAppChatQueueEngine {
     const s = this.chatQueues.get(chatJid);
     if (!s) return false;
     return s.isProcessing || s.buffered.length > 0 || s.pendingWhileProcessing.length > 0;
+  }
+
+  public hasAnyActiveChatQueue(): boolean {
+    for (const s of this.chatQueues.values()) {
+      if (s.isProcessing || s.buffered.length > 0 || s.pendingWhileProcessing.length > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

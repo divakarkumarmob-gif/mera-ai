@@ -3,6 +3,7 @@ import { QuotedMessageContext } from "./whatsappTypes";
 import { whatsappHistoryEngine } from "./whatsappHistoryEngine";
 import { fridayModeService, UNCENSORED_SAFETY_SETTINGS } from "../fridayModeService";
 import { geminiKeyPoolService } from "../geminiKeyPoolService";
+import { BOSS_ECOSYSTEM_TOOL_DECLARATIONS, semanticIntentEngine } from "../semanticIntentEngine";
 import {
   buildGeminiChatHistory,
   executeParallelGeminiFunctionCalls,
@@ -130,9 +131,162 @@ export class WhatsAppBossAiEngine {
     const { whatsappFeatureEngine } = await import("../whatsappFeatureEngine");
 
     // Strict slash command fast-paths (only when Boss explicitly types a leading slash)
-    if (/^\/(?:link|next|voice|lookup|keys|keypool|pool)\b/i.test(messageText.trim()) || /^(?:key\s*status|api\s*key\s*status|pool\s*status)$/i.test(messageText.trim())) {
-      if (/^\/(?:keys|keypool|pool)\b/i.test(messageText.trim()) || /^(?:key\s*status|api\s*key\s*status|pool\s*status)$/i.test(messageText.trim())) {
+    if (
+      /^\/(?:link|next|voice|lookup|keys|keypool|pool|gsync|gstatus|gconnect|gdisconnect|gmail|expenses|upi|ytlib|places|status|health|control|daily5|human|pdf|ncert|ncertpdf)\b/i.test(messageText.trim()) ||
+      /^(?:key\s*status|api\s*key\s*status|pool\s*status)$/i.test(messageText.trim())
+    ) {
+      const trimmedCmd = messageText.trim();
+      if (/^\/(?:ncertpdf|ncert)\b/i.test(trimmedCmd)) {
+        const wantPdf = /^\/ncertpdf\b/i.test(trimmedCmd);
+        const query = trimmedCmd.replace(/^\/(?:ncertpdf|ncert)\s*/i, "").trim();
+        if (!query) {
+          return `📚 *NCERT Full-Page Reader (Classes 1–12):*\nUse: \`/ncert 12 biology ch 2 page 5\` ya \`/ncertpdf 11 physics ch 1\` (official NCERT PDF ke liye)!`;
+        }
+        const { whatsappBotService } = await import("../whatsappBotService");
+        const res = await semanticIntentEngine.executeTool(
+          "ncert_textbook_lookup",
+          { query, sendPdf: wantPdf },
+          {
+            channel: "whatsapp",
+            senderName,
+            chatId: replyJid,
+            isOwner: true,
+            messageKey,
+            sendDocumentFn: (target, doc, fileName, caption) =>
+              whatsappBotService.sendDocumentMessage(target, doc, fileName, caption, "application/pdf"),
+          }
+        );
+        return res?.message || "📚 NCERT lookup complete.";
+      }
+      if (/^\/pdf\b/i.test(trimmedCmd)) {
+        const arg = trimmedCmd.replace(/^\/pdf\s*/i, "").trim();
+        const hasQuotedText = Boolean(quotedMessage?.isReply && quotedMessage?.text);
+        const topicOrContent = hasQuotedText
+          ? (arg ? `${arg}\n\n${quotedMessage!.text}` : quotedMessage!.text)
+          : arg;
+        if (!topicOrContent) {
+          return `📄 PDF banane ke liye topic ya text likhein (e.g. \`/pdf Newton's Laws of Motion\`) ya kisi message par swipe karke \`/pdf\` likhein!`;
+        }
+        const { whatsappBotService } = await import("../whatsappBotService");
+        const res = await semanticIntentEngine.executeTool(
+          "create_and_send_pdf",
+          {
+            title: hasQuotedText && arg ? arg : undefined,
+            topicOrContent,
+            useAiExpansion: !hasQuotedText,
+          },
+          {
+            channel: "whatsapp",
+            senderName,
+            chatId: replyJid,
+            isOwner: true,
+            messageKey,
+            sendDocumentFn: (target, doc, fileName, caption) =>
+              whatsappBotService.sendDocumentMessage(target, doc, fileName, caption, "application/pdf"),
+          }
+        );
+        return res?.message || "📄 PDF sent!";
+      }
+      if (/^\/human\b/i.test(trimmedCmd)) {
+        const arg = trimmedCmd.replace(/^\/human\s*/i, "").trim().toLowerCase();
+        if (arg === "off" || arg === "stop") {
+          const res = await semanticIntentEngine.executeTool("manage_human_companion", { action: "disable" }, {
+            channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+          });
+          return res?.message || "Human check-in paused.";
+        }
+        if (arg === "on" || arg === "start") {
+          const res = await semanticIntentEngine.executeTool("manage_human_companion", { action: "enable" }, {
+            channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+          });
+          return res?.message || "Human check-in enabled.";
+        }
+        if (arg === "status") {
+          const res = await semanticIntentEngine.executeTool("manage_human_companion", { action: "status" }, {
+            channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+          });
+          return res?.message || "Status unavailable.";
+        }
+        const minsMatch = arg.match(/^(\d{2,3})\s*(?:m|min|mins)?$/i);
+        if (minsMatch) {
+          const res = await semanticIntentEngine.executeTool(
+            "manage_human_companion",
+            { action: "set_frequency", intervalMinutes: Number(minsMatch[1]) },
+            { channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey }
+          );
+          return res?.message || "Human check-in frequency updated.";
+        }
+        const res = await semanticIntentEngine.executeTool("manage_human_companion", { action: "trigger_now" }, {
+          channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+        });
+        return res?.message || "Human check-in sent!";
+      }
+      if (/^\/daily5\b/i.test(trimmedCmd)) {
+        const arg = trimmedCmd.replace(/^\/daily5\s*/i, "").trim().toLowerCase();
+        if (arg === "am" || arg === "5am" || arg === "subah") {
+          const res = await semanticIntentEngine.executeTool("manage_daily_5pm_digest", { action: "set_time", timeString: "5:00 AM" }, {
+            channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+          });
+          return res?.message || "Daily pulse set to 5:00 AM IST.";
+        }
+        if (arg === "pm" || arg === "5pm" || arg === "shaam") {
+          const res = await semanticIntentEngine.executeTool("manage_daily_5pm_digest", { action: "set_time", timeString: "5:00 PM" }, {
+            channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+          });
+          return res?.message || "Daily pulse set to 5:00 PM IST.";
+        }
+        if (arg === "off" || arg === "stop") {
+          const res = await semanticIntentEngine.executeTool("manage_daily_5pm_digest", { action: "disable" }, {
+            channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+          });
+          return res?.message || "Daily pulse paused.";
+        }
+        if (arg === "status") {
+          const res = await semanticIntentEngine.executeTool("manage_daily_5pm_digest", { action: "status" }, {
+            channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+          });
+          return res?.message || "Status unavailable.";
+        }
+        const res = await semanticIntentEngine.executeTool("manage_daily_5pm_digest", { action: "trigger_now" }, {
+          channel: "whatsapp", senderName, chatId: replyJid, isOwner: true, messageKey,
+        });
+        return res?.message || "Daily 5 PM Pulse sent!";
+      }
+      if (/^\/(?:keys|keypool|pool)\b/i.test(trimmedCmd) || /^(?:key\s*status|api\s*key\s*status|pool\s*status)$/i.test(trimmedCmd)) {
         return geminiKeyPoolService.getStatusCard();
+      }
+      if (/^\/(?:gsync|gstatus|gconnect|gdisconnect|gmail|expenses|upi|ytlib|places|status|health|control)\b/i.test(trimmedCmd)) {
+        const slashToolMap: Array<[RegExp, string]> = [
+          [/^\/gsync\b/i, "sync_google_ecosystem"],
+          [/^\/gstatus\b/i, "get_google_sync_status"],
+          [/^\/gconnect\b/i, "get_google_connect_link"],
+          [/^\/gdisconnect\b/i, "disconnect_google_account"],
+          [/^\/gmail\b/i, "summarize_inbox"],
+          [/^\/(?:expenses|upi)\b/i, "sync_gmail_expenses_to_tracker"],
+          [/^\/ytlib\b/i, "get_youtube_account_library"],
+          [/^\/places\b/i, "get_saved_map_places"],
+          [/^\/(?:status|health|control)\b/i, "get_system_health_status"],
+        ];
+        const matched = slashToolMap.find(([re]) => re.test(trimmedCmd));
+        if (matched) {
+          const execRes = await semanticIntentEngine.executeTool(matched[1], {}, {
+            channel: "whatsapp",
+            senderName,
+            chatId: replyJid,
+            isOwner: true,
+            messageKey,
+          });
+          if (matched[1] === "sync_gmail_expenses_to_tracker") {
+            const summaryRes = await semanticIntentEngine.executeTool("get_expense_summary", {}, {
+              channel: "whatsapp",
+              senderName,
+              chatId: replyJid,
+              isOwner: true,
+            });
+            return `${execRes?.message || ""}\n\n${summaryRes?.message || ""}`.trim();
+          }
+          return execRes?.message || "Boss, command execute ho gaya!";
+        }
       }
       if (/^\/link\b/i.test(messageText.trim())) {
         const followUp = whatsappFeatureEngine.handleSongLinkFollowUp(replyJid, messageText, quotedMessage?.text);
@@ -1707,7 +1861,16 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
           required: ["entityName"]
         }
       },
+      ...BOSS_ECOSYSTEM_TOOL_DECLARATIONS,
     ];
+
+    // Deduplicate declarations to prevent Gemini API duplicate-tool errors
+    const _seenBossDecls = new Set<string>();
+    const uniqueFunctionDeclarations = functionDeclarations.filter((fn: any) => {
+      if (!fn?.name || _seenBossDecls.has(fn.name)) return false;
+      _seenBossDecls.add(fn.name);
+      return true;
+    });
 
     const { fridayModeService } = await import("../fridayModeService");
     const { getBossCircadianPhase, getIntimateNakhreFallback } = await import("../bossCircadianMoodService");
@@ -1754,10 +1917,11 @@ REAL-TIME TEMPORAL GROUNDING (IST — INTERNET SYNCED):
 • CURRENT TIME (IST): ${istTimeInfo.currentTime} | DATE: ${istTimeInfo.currentDate} | DAY: ${istTimeInfo.dayOfWeek} | YEAR: ${istTimeInfo.year} | Timezone: Asia/Kolkata
 • Whenever Boss asks for exact current time, date, day, or time in another city, call 'get_current_time' (or speak directly from the synced IST clock above if answering immediately).
 Boss (DK) is chatting with you directly on WhatsApp.
-You have FULL AUTONOMOUS ACCESS to execute all tools:
+You have FULL AUTONOMOUS ACCESS to execute all tools (WhatsApp Remote Control Center):
 1. Search historical & recent WhatsApp messages using 'get_contact_conversation_history' or 'search_whatsapp_history'.
 2. Cross-platform bridging: Forward any text/photo/video/file between WhatsApp and Telegram using 'forward_to_telegram' and 'forward_from_telegram_to_whatsapp'.
-3. Send and schedule WhatsApp messages, manage contacts, set reminders, take notes, track expenses, fetch weather, news, fast grounded web search with citations ('search_web' first for live facts/prices/docs before opening heavy browser unless Boss asks to browse/screenshot a site), and answer technical, coding, personal, or life questions Boss asks.
+3. Unified Google Ecosystem & Apps Control: Sync & control Google Calendar ('schedule_meeting', 'cancel_meeting', 'get_upcoming_meetings'), Google Contacts ('save_contact', 'delete_contact', 'set_contact_relation'), Google Tasks ('set_reminder', 'complete_reminder'), Gmail ('summarize_inbox', 'send_quick_email'), UPI/Bank Receipt Expense Sync ('sync_gmail_expenses_to_tracker', 'get_expense_summary'), YouTube Library ('get_youtube_account_library', 'analyze_youtube_video'), Google Maps ('get_maps_directions', 'search_nearby_places', 'save_google_map_place', 'get_saved_map_places'), and Google OAuth linking ('get_google_connect_link', 'sync_google_ecosystem', 'get_google_sync_status').
+4. Master System & Device Control: Check full server/bot/sync health ('get_system_health_status'), control services ('control_app_services' for Baileys ON/OFF, Mode A/B, quotas, unpause, digest), manage the Daily 5 PM Pulse ('manage_daily_5pm_digest' — day, festival, top 5 news & old memory check-in), track family devices ('get_device_location', 'list_tracked_family_devices'), manage automations, weather, news, and fast grounded search ('search_web').
 
 🚨 ABSOLUTE ZERO-HALLUCINATION & FACTUAL INTEGRITY LAW (CRITICAL):
 1. NEVER EVER fabricate, invent, or make up fake WhatsApp or Telegram messages, fake quotes, fake timestamps (e.g., '12:42 PM'), fake call logs, or fake notifications!
@@ -3164,14 +3328,17 @@ This format MUST be used:
 
         // ── UNIVERSAL SEMANTIC ENGINE FALLBACK ──
         try {
-          const { semanticIntentEngine } = await import("../semanticIntentEngine");
+          const { whatsappBotService } = await import("../whatsappBotService");
           const fallbackRes = await semanticIntentEngine.executeTool(toolName, args, {
             channel: "whatsapp",
             chatId: replyJid,
             senderName,
+            isOwner: true,
             messageKey,
             sendVoiceFn: (t, a, k, m) => sendVoiceFn(t, a, k, m),
             sendPhotoFn: (t, img, cap, k) => sendPhotoFn(t, img, cap, k),
+            sendDocumentFn: (target, doc, fileName, caption) =>
+              whatsappBotService.sendDocumentMessage(target, doc, fileName, caption, "application/pdf"),
           });
           if (fallbackRes && fallbackRes.status !== "unknown_tool") {
             return fallbackRes;
@@ -3489,7 +3656,7 @@ ${extractedPhone ? `📱 EXTRACTED PHONE NUMBER FROM QUOTE: +${extractedPhone}` 
           history: initialChatHistory,
           config: {
             systemInstruction: phase2SystemInstruction,
-            tools: [{ functionDeclarations }],
+            tools: [{ functionDeclarations: uniqueFunctionDeclarations }],
             ...(currentMode === "mode_b" || circadianPhase.allowIntimateCompliance ? { safetySettings: UNCENSORED_SAFETY_SETTINGS as any } : {}),
           },
         });

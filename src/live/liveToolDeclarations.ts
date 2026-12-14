@@ -4174,6 +4174,158 @@ const rawFunctionDeclarations: any[] = [
       },
       "required": ["entityName"]
     }
+  },
+  {
+    "name": "get_google_sync_status",
+    "description": "Check whether DK's Google Account (Gmail, Calendar, Contacts, Tasks, YouTube, Maps Places, Expense Receipts) is connected and synced.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "sync_google_ecosystem",
+    "description": "Trigger a 2-way sync across Google Calendar, Google Contacts, Google Tasks, YouTube library, and Gmail UPI/bank payment receipts so Friday and all Google apps stay unified.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "domains": {
+          "type": "ARRAY",
+          "items": { "type": "STRING" },
+          "description": "Optional list of domains to sync: calendar, contacts, tasks, youtube, gmail_expenses, maps_places"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "cancel_meeting",
+    "description": "Cancel a scheduled meeting by its title or ID (also removes it from Google Calendar if synced).",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "idOrTitle": {
+          "type": "STRING",
+          "description": "Meeting title or event ID to cancel"
+        }
+      },
+      "required": ["idOrTitle"]
+    }
+  },
+  {
+    "name": "get_youtube_account_library",
+    "description": "Fetch DK's synced YouTube account playlists, liked videos, and subscribed channels.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "refresh": {
+          "type": "BOOLEAN",
+          "description": "Set true to force refresh from YouTube API"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "sync_gmail_expenses_to_tracker",
+    "description": "Scan recent Gmail bank, UPI, GPay, Paytm, Amazon, Swiggy, or Zomato debit receipts and sync them automatically into the expense tracker.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "save_google_map_place",
+    "description": "Save a named location (e.g. Home, Office, Coaching, Gym) to DK's synced Google Maps places.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "label": {
+          "type": "STRING",
+          "description": "Short label for the place (e.g. 'Home', 'Coaching', 'Hospital')"
+        },
+        "address": {
+          "type": "STRING",
+          "description": "Address or place name to geocode and save"
+        },
+        "category": {
+          "type": "STRING",
+          "description": "Optional category (e.g. 'Home', 'Work', 'Study', 'Favorite')"
+        }
+      },
+      "required": ["label", "address"]
+    }
+  },
+  {
+    "name": "get_saved_map_places",
+    "description": "List all saved Google Maps places and shortcuts (Home, Office, Coaching, etc.).",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "create_and_send_pdf",
+    "description": "Generate a formatted PDF document from any topic, notes, or text and send it directly to DK's WhatsApp or Telegram (or a specific contact).",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "topicOrContent": {
+          "type": "STRING",
+          "description": "Topic or full text content for the PDF"
+        },
+        "title": {
+          "type": "STRING",
+          "description": "Optional PDF title"
+        },
+        "targetChannel": {
+          "type": "STRING",
+          "description": "'whatsapp' (default) or 'telegram'"
+        },
+        "targetContactOrPhone": {
+          "type": "STRING",
+          "description": "Optional contact name or phone number on WhatsApp (defaults to Boss)"
+        }
+      },
+      "required": ["topicOrContent"]
+    }
+  },
+  {
+    "name": "ncert_textbook_lookup",
+    "description": "Read full-page or full-chapter content from ANY Indian NCERT textbook (Classes 1 to 12, English/Hindi/Urdu) via official ncert.nic.in PDFs, or send the chapter PDF to WhatsApp/Telegram.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "query": {
+          "type": "STRING",
+          "description": "Natural query e.g. 'Class 12 Biology chapter 2 page 5', 'Class 10 Science chapter 6'"
+        },
+        "classLevel": {
+          "type": "NUMBER",
+          "description": "Class 1 to 12"
+        },
+        "subject": {
+          "type": "STRING",
+          "description": "Subject e.g. Biology, Physics, Chemistry, Mathematics, Science"
+        },
+        "chapter": {
+          "type": "NUMBER",
+          "description": "Chapter number"
+        },
+        "pageNumber": {
+          "type": "NUMBER",
+          "description": "Specific page number inside the chapter"
+        },
+        "sendPdf": {
+          "type": "BOOLEAN",
+          "description": "Set true to also send the official NCERT chapter PDF to Boss's WhatsApp"
+        }
+      },
+      "required": ["query"]
+    }
   }
 ];
 

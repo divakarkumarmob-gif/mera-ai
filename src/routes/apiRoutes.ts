@@ -10,6 +10,7 @@ import { createMemoryRouter } from "./memoryRoutes";
 import { createMultimediaRouter } from "./multimediaRoutes";
 import { createBotRouter, BotRoutesContext } from "./botRoutes";
 import { createAgentToolsRouter } from "./agentToolsRoutes";
+import { createGoogleSyncRouter } from "./googleSyncRoutes";
 
 export interface ApiRoutesContext extends BotRoutesContext {
   getBaileysEnabled: () => boolean;
@@ -59,6 +60,7 @@ export function createApiRouter(context: ApiRoutesContext): Router {
   masterRouter.use(createMultimediaRouter());
   masterRouter.use(createBotRouter(context));
   masterRouter.use(createAgentToolsRouter());
+  masterRouter.use(createGoogleSyncRouter());
 
   return masterRouter;
 }
@@ -71,4 +73,5 @@ export {
   createMultimediaRouter,
   createBotRouter,
   createAgentToolsRouter,
+  createGoogleSyncRouter,
 };

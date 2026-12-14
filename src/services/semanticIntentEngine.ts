@@ -5,10 +5,291 @@ export interface SemanticToolExecutionContext {
   senderName: string;
   senderId?: string | number;
   chatId: string | number;
+  isOwner?: boolean;
   messageKey?: any;
   sendVoiceFn?: (target: string, audio: Buffer, key?: any, mimetype?: string) => Promise<any>;
   sendPhotoFn?: (target: string, imageSource: string | Buffer, caption?: string, key?: any) => Promise<any>;
+  sendDocumentFn?: (target: string, doc: Buffer, fileName: string, caption?: string) => Promise<any>;
 }
+
+/**
+ * Shared Boss-only Google Ecosystem, Maps, Expenses & System Control tool declarations.
+ * Reused across WhatsApp Boss AI, SemanticIntentEngine, and Telegram Boss AI.
+ */
+export const BOSS_ECOSYSTEM_TOOL_DECLARATIONS: any[] = [
+  {
+    name: "get_google_sync_status",
+    description: "Check whether Boss DK's Google Account (Gmail, Calendar, Contacts, Tasks, YouTube, Maps Places, UPI Receipts) is connected and synced.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "sync_google_ecosystem",
+    description: "Trigger a 2-way sync across Google Calendar, Google Contacts, Google Tasks, YouTube library, and Gmail UPI/bank payment receipts so WhatsApp, Live UI, and all Google apps stay unified.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        domains: {
+          type: "ARRAY",
+          items: { type: "STRING" },
+          description: "Optional domains: calendar, contacts, tasks, youtube, gmail_expenses, maps_places",
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "get_google_connect_link",
+    description: "Generate a one-tap Google OAuth connection URL so Boss can connect or re-link his Google Account directly from WhatsApp.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "disconnect_google_account",
+    description: "Disconnect Boss's currently linked Google Account from Friday.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "cancel_meeting",
+    description: "Cancel a scheduled meeting by title or ID (also deletes it from Google Calendar if synced).",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        idOrTitle: { type: "STRING", description: "Meeting title or event ID to cancel" },
+      },
+      required: ["idOrTitle"],
+    },
+  },
+  {
+    name: "delete_contact",
+    description: "Delete a contact from Friday's contacts book and Google Contacts (if synced) by name or phone number.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        contactNameOrPhone: { type: "STRING", description: "Contact name or phone number to delete" },
+      },
+      required: ["contactNameOrPhone"],
+    },
+  },
+  {
+    name: "complete_reminder",
+    description: "Mark an active alarm/reminder as completed by its title or ID (also completes in Google Tasks if synced).",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        idOrTitle: { type: "STRING", description: "Reminder title or ID to mark done" },
+      },
+      required: ["idOrTitle"],
+    },
+  },
+  {
+    name: "summarize_inbox",
+    description: "Read and summarize unread priority emails from Boss DK's Gmail inbox.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "send_quick_email",
+    description: "Send a real email via Gmail API / SMTP to any recipient.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        toEmail: { type: "STRING", description: "Recipient email address" },
+        subject: { type: "STRING", description: "Email subject" },
+        bodyText: { type: "STRING", description: "Email body text" },
+      },
+      required: ["toEmail", "subject", "bodyText"],
+    },
+  },
+  {
+    name: "sync_gmail_expenses_to_tracker",
+    description: "Scan recent Gmail bank, UPI, GPay, Paytm, Amazon, Swiggy, or Zomato debit receipts and log them into the Expense Tracker.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "get_expense_summary",
+    description: "Get Boss DK's monthly expense summary, total spent, and category breakdown.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        filterMonth: { type: "STRING", description: "Optional YYYY-MM month filter (e.g. '2026-12')" },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "get_youtube_account_library",
+    description: "Fetch Boss DK's synced YouTube playlists, liked videos, and subscribed channels.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        refresh: { type: "BOOLEAN", description: "Set true to refresh directly from YouTube API" },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "save_google_map_place",
+    description: "Save a named location (Home, Office, Coaching, Gym, etc.) to synced Google Maps places.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        label: { type: "STRING", description: "Short place label (e.g. 'Home', 'Coaching')" },
+        address: { type: "STRING", description: "Address or landmark" },
+        category: { type: "STRING", description: "Optional category e.g. 'Home', 'Work', 'Study'" },
+      },
+      required: ["label", "address"],
+    },
+  },
+  {
+    name: "get_saved_map_places",
+    description: "List all saved Google Maps places and navigation links.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "delete_google_map_place",
+    description: "Delete a saved Google Maps place by its label or ID.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        labelOrId: { type: "STRING", description: "Label or ID of the saved place" },
+      },
+      required: ["labelOrId"],
+    },
+  },
+  {
+    name: "get_maps_directions",
+    description: "Get live Google Maps directions, distance, travel duration, traffic ETA, and Google Maps navigation link between two places.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        origin: { type: "STRING", description: "Starting place or address" },
+        destination: { type: "STRING", description: "Destination place or address" },
+        mode: { type: "STRING", description: "driving, walking, bicycling, or transit (default driving)" },
+      },
+      required: ["origin", "destination"],
+    },
+  },
+  {
+    name: "search_nearby_places",
+    description: "Search places on Google Maps (e.g. 'hospital near Patna', 'best cafe in Kota', 'petrol pump near me').",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        place: { type: "STRING", description: "City or area (e.g. 'Patna', 'Kota')" },
+        query: { type: "STRING", description: "What to search for (e.g. 'hospital', 'cafe', 'petrol pump')" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "list_tracked_family_devices",
+    description: "List all tracked family/owner devices and their latest GPS coordinates and addresses.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "get_system_health_status",
+    description: "Get complete Friday AI Master Control status report: WhatsApp 1/2, Telegram, Google Ecosystem Sync, Gemini Key Pool, System RAM/CPU/Uptime, and active automations.",
+    parameters: { type: "OBJECT", properties: {}, required: [] },
+  },
+  {
+    name: "control_app_services",
+    description: "Remotely control Friday's core services from Boss's WhatsApp (toggle WhatsApp 2 Baileys, switch Friday mode A/B, unpause bot, reset WhatsApp daily quotas, sync Google ecosystem, or generate daily digest).",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        action: {
+          type: "STRING",
+          description: "One of: baileys_on, baileys_off, mode_a, mode_b, unpause_bot, reset_quotas, sync_google, daily_digest",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "manage_daily_5pm_digest",
+    description: "Control Boss DK's Daily 5 PM Pulse (day, festival, top 5 news, and old memory check-in question) on WhatsApp. Use when Boss asks '5 bje wali update abhi bhejo', 'daily 5 bje wala subah 5 bje kar do', 'daily 5pm pulse status', or 'daily 5pm update band/chalu karo'.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        action: {
+          type: "STRING",
+          description: "One of: trigger_now, status, set_time, enable, disable",
+        },
+        timeString: {
+          type: "STRING",
+          description: "Optional new IST time when action is set_time (e.g. '5:00 PM', '5:00 AM', 'subah 5 bje', 'shaam 5 bje')",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "manage_human_companion",
+    description: "Control Friday's natural human-like proactive check-ins on WhatsApp and Telegram (trigger a natural check-in now, change interval minutes like every 30/45/60/90 mins, check status, or pause/resume). Use when Boss says 'har 30 min me human jaisa puchti rehna', 'abhi natural msg karo', 'human check-in status', or 'bar bar puchna band/chalu karo'.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        action: {
+          type: "STRING",
+          description: "One of: trigger_now, status, set_frequency, enable, disable",
+        },
+        intervalMinutes: {
+          type: "NUMBER",
+          description: "Optional interval in minutes (15 to 360) when action is set_frequency",
+        },
+        maxDailyCheckIns: {
+          type: "NUMBER",
+          description: "Optional daily check-in limit (1 to 30)",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "create_and_send_pdf",
+    description: "Generate a clean formatted PDF document from any topic, study notes, report, code, or quoted message and send the .pdf file directly on WhatsApp or Telegram. Use when Boss says 'iska PDF bana do', 'Newton laws ka PDF bhejo', '/pdf ...', or 'Rahul ko Python notes ka PDF bhej do'.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        topicOrContent: {
+          type: "STRING",
+          description: "Topic to generate notes on, or full text/notes/content to put into the PDF",
+        },
+        title: {
+          type: "STRING",
+          description: "Optional document title for the PDF header and filename",
+        },
+        targetContactOrPhone: {
+          type: "STRING",
+          description: "Optional recipient contact name or phone number on WhatsApp (omit to send in current chat)",
+        },
+        useAiExpansion: {
+          type: "BOOLEAN",
+          description: "Set false when converting exact verbatim text/quoted message without AI expansion",
+        },
+      },
+      required: ["topicOrContent"],
+    },
+  },
+  {
+    name: "ncert_textbook_lookup",
+    description: "Read and explain full-page or full-chapter content from ANY Indian NCERT textbook (Classes 1 to 12, English/Hindi/Urdu, Science, Biology, Physics, Chemistry, Maths, Social Science, etc.) using official ncert.nic.in PDFs, or send the official NCERT chapter PDF file on WhatsApp/Telegram. Use when Boss asks about any NCERT class, chapter, page number, NCERT lines, or asks for an NCERT chapter PDF.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: {
+          type: "STRING",
+          description: "Full natural query (e.g. 'Class 12 Biology chapter 2 page 5 par kya hai', '10th science ch 6')",
+        },
+        classLevel: { type: "NUMBER", description: "Class 1 to 12" },
+        subject: { type: "STRING", description: "Subject e.g. Biology, Physics, Chemistry, Mathematics, Science, History" },
+        chapter: { type: "NUMBER", description: "Chapter number (1..20)" },
+        pageNumber: { type: "NUMBER", description: "Optional specific page number inside the chapter" },
+        medium: { type: "STRING", description: "'en' (English, default), 'hi' (Hindi), or 'ur' (Urdu)" },
+        sendPdf: { type: "BOOLEAN", description: "Set true to send the official NCERT chapter PDF file directly in chat" },
+      },
+      required: ["query"],
+    },
+  },
+];
 
 export class SemanticIntentEngine {
   /**
@@ -729,6 +1010,7 @@ export class SemanticIntentEngine {
           required: ["entityName"]
         }
       },
+      ...BOSS_ECOSYSTEM_TOOL_DECLARATIONS,
     ];
 
     // Deduplicate by function name to protect against Gemini API 400 "Duplicate function declaration found" errors
@@ -1351,6 +1633,447 @@ export class SemanticIntentEngine {
           Number(args?.limit) || 15
         );
         return { success: true, message: conv.summary || "Koi WhatsApp messages nahi mile.", summary: conv.summary };
+      }
+
+      // ── Boss-Only Google Ecosystem, Maps, Expenses & System Control Center ──
+      const isBossOnlyAction = BOSS_ECOSYSTEM_TOOL_DECLARATIONS.some((d) => d.name === toolName);
+      if (isBossOnlyAction && ctx.isOwner === false) {
+        return { success: false, message: "⚠️ Unauthorized: Yeh control sirf Boss DK ke liye restricted hai." };
+      }
+
+      if (toolName === "get_google_sync_status") {
+        const { googleSyncService } = await import("./googleSyncService");
+        const status = await googleSyncService.getFullStatus();
+        const a = status.auth;
+        const msg = a.connected
+          ? `🌐 *Google Ecosystem Sync: CONNECTED* ✅\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n👤 *Account:* ${a.email || a.name || "Linked"}\n📅 *Calendar, Contacts, Tasks, Gmail+UPI, YouTube:* Ready\n📍 *Saved Map Places:* ${status.savedPlacesCount}\n🕒 *Last Sync:* ${status.lastReport?.syncedAtIst || (status.lastSyncAt ? new Date(status.lastSyncAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "Not synced yet")}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n💡 Sync karne ke liye likhein: _"/gsync"_`
+          : a.oauthConfigured
+          ? `⚠️ *Google Account Connected Nahi Hai*\nConnect link paane ke liye likhein: _"/gconnect"_`
+          : `⚠️ *Google OAuth Setup Pending*\nServer .env me ${a.missingEnvVars.join(", ")} add karein.`;
+        return { success: true, status, message: msg };
+      }
+
+      if (toolName === "sync_google_ecosystem") {
+        const { googleSyncService } = await import("./googleSyncService");
+        const domains = Array.isArray(args?.domains) ? args.domains.map(String) : undefined;
+        const report = await googleSyncService.syncAll(domains as any);
+        return {
+          success: report.success,
+          report,
+          message: report.connected
+            ? `🔄 *Google Ecosystem Sync Complete!* ✅\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n${Object.entries(report.domains)
+                .map(([k, v]) => `• *${k}:* ${v?.message || "ok"}`)
+                .join("\n")}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━`
+            : report.message,
+        };
+      }
+
+      if (toolName === "get_google_connect_link") {
+        const { googleAuthService } = await import("./googleAuthService");
+        const res = googleAuthService.generateAuthUrl();
+        if (!res.ok || !res.authUrl) {
+          return { success: false, message: res.message };
+        }
+        return {
+          success: true,
+          authUrl: res.authUrl,
+          message: `🔗 *Google Account Connect Link (10 min valid):*\n${res.authUrl}\n\nIs link par tap karke apna Google account approve karein — Gmail, Calendar, Contacts, Tasks aur YouTube sab sync ho jayenge! ⚡`,
+        };
+      }
+
+      if (toolName === "disconnect_google_account") {
+        const { googleAuthService } = await import("./googleAuthService");
+        await googleAuthService.disconnect();
+        return { success: true, message: "🔌 Boss, aapka Google Account safely disconnect kar diya gaya hai." };
+      }
+
+      if (toolName === "cancel_meeting") {
+        const { calendarEventService } = await import("./calendarEventService");
+        return await calendarEventService.cancelMeeting(String(args?.idOrTitle || ""));
+      }
+
+      if (toolName === "delete_contact") {
+        const { contactsService } = await import("./contactsService");
+        const del = await contactsService.deleteContact(String(args?.contactNameOrPhone || ""));
+        return del.deleted
+          ? { success: true, message: `🗑️ Contact "${del.name}" (+${del.phone}) delete ho gaya (Google Contacts ke saath synced).` }
+          : { success: false, message: `Contact "${args?.contactNameOrPhone || ""}" nahi mila.` };
+      }
+
+      if (toolName === "complete_reminder") {
+        const { toolsEngine } = await import("./toolsEngine");
+        const q = String(args?.idOrTitle || "").toLowerCase().trim();
+        const list = await toolsEngine.getReminders();
+        const match = list.find(
+          (r) => !r.isCompleted && (r.id.toLowerCase() === q || r.title.toLowerCase().includes(q))
+        );
+        if (!match) {
+          return { success: false, message: `Active reminder "${args?.idOrTitle || ""}" nahi mila.` };
+        }
+        await toolsEngine.markReminderCompleted(match.id);
+        return { success: true, message: `✅ Reminder "${match.title}" completed mark kar diya gaya (Google Tasks synced)!` };
+      }
+
+      if (toolName === "summarize_inbox") {
+        const { gmailVoiceAssistant } = await import("./gmailVoiceAssistant");
+        return await gmailVoiceAssistant.summarizeInbox();
+      }
+
+      if (toolName === "send_quick_email") {
+        const { gmailVoiceAssistant } = await import("./gmailVoiceAssistant");
+        return await gmailVoiceAssistant.sendQuickEmail(
+          String(args?.toEmail || ""),
+          String(args?.subject || ""),
+          String(args?.bodyText || "")
+        );
+      }
+
+      if (toolName === "sync_gmail_expenses_to_tracker") {
+        const { googleSyncService } = await import("./googleSyncService");
+        return await googleSyncService.syncGmailExpenses();
+      }
+
+      if (toolName === "get_expense_summary") {
+        const { expenseTrackerService } = await import("./expenseTrackerService");
+        return await expenseTrackerService.getExpenseSummary(args?.filterMonth ? String(args.filterMonth) : undefined);
+      }
+
+      if (toolName === "get_youtube_account_library") {
+        const { googleSyncService } = await import("./googleSyncService");
+        const lib = await googleSyncService.getYouTubeLibrary(Boolean(args?.refresh));
+        if (!lib) {
+          return { success: false, message: "Google account connect nahi hai ya YouTube library unavailable hai." };
+        }
+        const lines = [
+          `📺 *Boss YouTube Library*`,
+          `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+          `• *Playlists (${lib.playlists.length}):* ${lib.playlists.slice(0, 5).map((p) => `${p.title} (${p.itemCount})`).join(", ") || "None"}`,
+          `• *Liked Videos (${lib.likedVideos.length}):* ${lib.likedVideos.slice(0, 5).map((v) => v.title).join(", ") || "None"}`,
+          `• *Subscriptions (${lib.subscriptions.length}):* ${lib.subscriptions.slice(0, 6).map((c) => c.title).join(", ") || "None"}`,
+        ];
+        return { success: true, library: lib, message: lines.join("\n") };
+      }
+
+      if (toolName === "save_google_map_place") {
+        const { googleSyncService } = await import("./googleSyncService");
+        return await googleSyncService.saveMapPlace(
+          String(args?.label || ""),
+          String(args?.address || ""),
+          args?.category ? String(args.category) : undefined
+        );
+      }
+
+      if (toolName === "get_saved_map_places") {
+        const { googleSyncService } = await import("./googleSyncService");
+        const places = await googleSyncService.getSavedMapPlaces();
+        return {
+          success: true,
+          count: places.length,
+          places,
+          message:
+            places.length > 0
+              ? `📍 *Saved Google Maps Places (${places.length}):*\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n${places.map((p) => `• *${p.label}* (${p.category}): ${p.address}\n  🔗 ${p.googleMapsUrl}`).join("\n")}`
+              : "Abhi koi saved Google Map place nahi hai.",
+        };
+      }
+
+      if (toolName === "delete_google_map_place") {
+        const { googleSyncService } = await import("./googleSyncService");
+        const deleted = await googleSyncService.deleteMapPlace(String(args?.labelOrId || ""));
+        return {
+          success: deleted,
+          message: deleted ? `🗑️ Saved place "${args?.labelOrId}" delete kar diya gaya.` : `Place "${args?.labelOrId}" nahi mila.`,
+        };
+      }
+
+      if (toolName === "get_maps_directions") {
+        const { googleMapsService } = await import("./googleMapsService");
+        const validMode = ["driving", "walking", "bicycling", "transit"].includes(String(args?.mode || "").toLowerCase())
+          ? (String(args.mode).toLowerCase() as "driving" | "walking" | "bicycling" | "transit")
+          : "driving";
+        return await googleMapsService.getDirections(String(args?.origin || ""), String(args?.destination || ""), validMode);
+      }
+
+      if (toolName === "search_nearby_places") {
+        const { googleMapsService } = await import("./googleMapsService");
+        const rawQuery = String(args?.query || "").trim();
+        let place = String(args?.place || "").trim();
+        let amenity = rawQuery;
+        if (!place) {
+          const splitMatch = rawQuery.match(/^(.+?)\s+(?:in|near|at)\s+(.+)$/i);
+          if (splitMatch) {
+            amenity = splitMatch[1].trim();
+            place = splitMatch[2].trim();
+          } else {
+            place = "India";
+          }
+        }
+        return await googleMapsService.searchNearbyPlaces(place, amenity);
+      }
+
+      if (toolName === "list_tracked_family_devices") {
+        const { deviceLocationTrackerService } = await import("./deviceLocationTrackerService");
+        return await deviceLocationTrackerService.listAllDevices();
+      }
+
+      if (toolName === "get_system_health_status") {
+        const [
+          { systemHealthService },
+          { whatsappBotService },
+          { googleSyncService },
+          { geminiKeyPoolService },
+          { fridayModeService },
+          { scheduledAutomationService },
+        ] = await Promise.all([
+          import("./systemHealthService"),
+          import("./whatsappBotService"),
+          import("./googleSyncService"),
+          import("./geminiKeyPoolService"),
+          import("./fridayModeService"),
+          import("./scheduledAutomationService"),
+        ]);
+        const sys = systemHealthService.getHealthMetrics();
+        const wa = whatsappBotService.getStatus();
+        const gStatus = await googleSyncService.getFullStatus();
+        const mode = await fridayModeService.getMode();
+        const automations = await scheduledAutomationService.listAutomations().catch(() => []);
+        const keySummary = geminiKeyPoolService.getStatusCard();
+
+        const msg = [
+          `🖥️ *FRIDAY MASTER CONTROL & SYSTEM STATUS* ⚡`,
+          `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+          `• *Mode:* ${mode === "mode_b" ? "Mode B (Open)" : "Mode A (Executive)"}`,
+          `• *WhatsApp 2 (Baileys):* ${wa.isConnected ? "🟢 Connected" : "🔴 Disconnected"} (${whatsappBotService.isBaileysEnabled() ? "ON" : "OFF"})`,
+          `• *Google Ecosystem:* ${gStatus.auth.connected ? `🟢 ${gStatus.auth.email || "Connected"}` : "🟡 Not Linked"}`,
+          `• *Saved Places:* ${gStatus.savedPlacesCount} | *Active Automations:* ${automations.length}`,
+          `• *Server:* ${sys.statusLevel.toUpperCase()} | RAM ${sys.memory.usagePercent}% (${sys.memory.usedGB}/${sys.memory.totalGB}) | Uptime ${sys.uptimeHours}`,
+          `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+          keySummary,
+        ].join("\n");
+
+        return { success: true, sys, whatsapp: wa, google: gStatus, message: msg };
+      }
+
+      if (toolName === "control_app_services") {
+        const act = String(args?.action || "").toLowerCase().trim();
+        if (act === "baileys_on" || act === "baileys_off") {
+          const { whatsappBotService } = await import("./whatsappBotService");
+          const enable = act === "baileys_on";
+          whatsappBotService.setBaileysEnabled(enable);
+          return { success: true, message: `⚙️ WhatsApp 2 (Baileys) ab *${enable ? "ON" : "OFF"}* kar diya gaya hai.` };
+        }
+        if (act === "mode_a" || act === "mode_b") {
+          const { fridayModeService } = await import("./fridayModeService");
+          await fridayModeService.setMode(act);
+          return { success: true, message: `🔄 Friday Mode switched to *${act === "mode_b" ? "Mode B" : "Mode A"}*.` };
+        }
+        if (act === "unpause_bot") {
+          const { humanBotFirewallService } = await import("./humanBotFirewallService");
+          (humanBotFirewallService as any).unpauseAll?.();
+          return { success: true, message: "🟢 Bot firewall unpaused across all chats." };
+        }
+        if (act === "reset_quotas") {
+          const { whatsappDailyQuotaEngine } = await import("./whatsapp/whatsappDailyQuotaEngine");
+          const res = await whatsappDailyQuotaEngine.resetDailyCounters();
+          return { success: res.success, message: res.message };
+        }
+        if (act === "sync_google") {
+          const { googleSyncService } = await import("./googleSyncService");
+          const report = await googleSyncService.syncAll();
+          return { success: report.success, message: report.message };
+        }
+        if (act === "daily_digest") {
+          const { productivityDigestService } = await import("./productivityDigestService");
+          return await productivityDigestService.generateDailyWorkDigest();
+        }
+        return { success: false, message: `Unknown control action "${act}".` };
+      }
+
+      if (toolName === "manage_daily_5pm_digest") {
+        const { proactiveExecutiveService } = await import("./proactiveExecutiveService");
+        const { scheduledAutomationService } = await import("./scheduledAutomationService");
+        const act = String(args?.action || "status").toLowerCase().trim();
+
+        if (act === "trigger_now") {
+          return await proactiveExecutiveService.triggerDaily5PmPulseNow();
+        }
+        if (act === "enable") {
+          const res = await proactiveExecutiveService.configureDaily5PmDigest({ enabled: true });
+          return { success: true, ...res };
+        }
+        if (act === "disable") {
+          const res = await proactiveExecutiveService.configureDaily5PmDigest({ enabled: false });
+          return { success: true, ...res };
+        }
+        if (act === "set_time") {
+          const parsed = scheduledAutomationService.parseTimeString(String(args?.timeString || ""));
+          if (!parsed) {
+            return { success: false, message: "Time samajh nahi aaya Boss. Jaise '5:00 PM', '5:00 AM', 'subah 5 bje' likhein." };
+          }
+          const res = await proactiveExecutiveService.configureDaily5PmDigest({
+            enabled: true,
+            hour: parsed.hour,
+            minute: parsed.minute,
+          });
+          return { success: true, ...res };
+        }
+
+        const cfg = await proactiveExecutiveService.getDaily5PmConfig();
+        return {
+          success: true,
+          config: cfg,
+          message: `🕔 *Daily Pulse Schedule:* ${cfg.enabled ? "🟢 ACTIVE" : "⏸️ PAUSED"} at *${cfg.formattedTime}*\n• Includes: Din & Date + Festival + Top 5 News + Purani Baatein Check-In\n• Last sent: ${cfg.lastSentDate || "Not sent yet"}`,
+        };
+      }
+
+      if (toolName === "manage_human_companion") {
+        const { humanCompanionService } = await import("./humanCompanionService");
+        const act = String(args?.action || "status").toLowerCase().trim();
+
+        if (act === "trigger_now") {
+          const res = await humanCompanionService.triggerCompanionCheckIn({ force: true });
+          return {
+            success: res.dispatched,
+            ...res,
+            message: res.message || `Check-in status: ${res.reason}`,
+          };
+        }
+        if (act === "enable") {
+          const res = await humanCompanionService.configureCompanion({ enabled: true });
+          return { success: true, ...res };
+        }
+        if (act === "disable") {
+          const res = await humanCompanionService.configureCompanion({ enabled: false });
+          return { success: true, ...res };
+        }
+        if (act === "set_frequency") {
+          const res = await humanCompanionService.configureCompanion({
+            enabled: true,
+            intervalMinutes: args?.intervalMinutes ? Number(args.intervalMinutes) : undefined,
+            maxDailyCheckIns: args?.maxDailyCheckIns ? Number(args.maxDailyCheckIns) : undefined,
+          });
+          return { success: true, ...res };
+        }
+
+        const st = await humanCompanionService.getCompanionStatus();
+        return {
+          success: true,
+          status: st,
+          message: `💬 *Natural Human Check-In (WA + TG):* ${st.enabled ? "🟢 ACTIVE" : "⏸️ PAUSED"}\n• Daytime gap: ~${st.daytimeGapMinutes} mins | Evening/Night gap: ~${st.eveningGapMinutes} mins\n• Sent today: ${st.sentTodayCount}/${st.maxDailyCheckIns}`,
+        };
+      }
+
+      if (toolName === "create_and_send_pdf") {
+        const { pdfGeneratorService } = await import("./pdfGeneratorService");
+        const pdfRes = await pdfGeneratorService.createPdf({
+          title: args?.title ? String(args.title) : undefined,
+          topicOrContent: String(args?.topicOrContent || ""),
+          useAiExpansion: args?.useAiExpansion !== false,
+        });
+
+        const caption = `📄 *${pdfRes.title}*\n_Generated by FRIDAY AI (${pdfRes.engine === "chromium" ? "Rich PDF" : "Instant PDF"})_`;
+        const targetContact = args?.targetContactOrPhone ? String(args.targetContactOrPhone).trim() : "";
+
+        if (targetContact) {
+          const { contactsService } = await import("./contactsService");
+          const { whatsappBotService } = await import("./whatsappBotService");
+          const contact = await contactsService.findContact(targetContact);
+          const targetPhone = contact ? contact.phone : targetContact.replace(/[\s\-\(\)\+]/g, "");
+          const sendRes = await whatsappBotService.sendDocumentMessage(
+            targetPhone,
+            pdfRes.buffer,
+            pdfRes.fileName,
+            caption,
+            "application/pdf"
+          );
+          return {
+            success: sendRes.success,
+            fileName: pdfRes.fileName,
+            engine: pdfRes.engine,
+            message: sendRes.success
+              ? `📄 PDF *"${pdfRes.fileName}"* successfully ${contact?.name || targetPhone} ko WhatsApp par bhej diya gaya hai!`
+              : `⚠️ PDF ban gaya (${pdfRes.fileName}), par send fail hua: ${sendRes.message}`,
+          };
+        }
+
+        if (ctx.sendDocumentFn) {
+          const sendRes = await ctx.sendDocumentFn(String(ctx.chatId), pdfRes.buffer, pdfRes.fileName, caption);
+          if (sendRes && sendRes.success === false) {
+            return { success: false, fileName: pdfRes.fileName, message: sendRes.error || sendRes.message || "PDF send failed." };
+          }
+          return {
+            success: true,
+            fileName: pdfRes.fileName,
+            engine: pdfRes.engine,
+            message: `📄 Boss, PDF *"${pdfRes.fileName}"* bana kar bhej diya hai!`,
+          };
+        }
+
+        if (ctx.channel === "telegram") {
+          const { telegramBotService } = await import("./telegramBotService");
+          const tgRes = await telegramBotService.sendDocument(String(ctx.chatId), pdfRes.buffer, pdfRes.fileName, caption);
+          return {
+            success: tgRes.success,
+            fileName: pdfRes.fileName,
+            engine: pdfRes.engine,
+            message: tgRes.success
+              ? `📄 Boss, PDF *"${pdfRes.fileName}"* Telegram par bhej diya hai!`
+              : `⚠️ Telegram PDF send failed: ${tgRes.error}`,
+          };
+        }
+
+        const { whatsappBotService } = await import("./whatsappBotService");
+        const waRes = await whatsappBotService.sendDocumentMessage(
+          String(ctx.chatId),
+          pdfRes.buffer,
+          pdfRes.fileName,
+          caption,
+          "application/pdf"
+        );
+        return {
+          success: waRes.success,
+          fileName: pdfRes.fileName,
+          engine: pdfRes.engine,
+          message: waRes.success
+            ? `📄 Boss, PDF *"${pdfRes.fileName}"* WhatsApp par bhej diya hai!`
+            : `⚠️ WhatsApp PDF send failed: ${waRes.message}`,
+        };
+      }
+
+      if (toolName === "ncert_textbook_lookup") {
+        const { ncertTextbookService } = await import("./ncertTextbookService");
+        const res = await ncertTextbookService.queryTextbook({
+          question: String(args?.query || ""),
+          classLevel: args?.classLevel ? Number(args.classLevel) : undefined,
+          subject: args?.subject ? String(args.subject) : undefined,
+          chapter: args?.chapter ? Number(args.chapter) : undefined,
+          pageNumber: args?.pageNumber ? Number(args.pageNumber) : undefined,
+          medium: args?.medium === "hi" || args?.medium === "ur" ? args.medium : undefined,
+        });
+
+        if (args?.sendPdf && res.pdfBuffer && res.fileName) {
+          const caption = `📚 *${res.book?.title || "NCERT Textbook"} — Chapter ${res.chapter || 1}*\n🔗 ${res.pdfUrl || ""}`;
+          if (ctx.sendDocumentFn) {
+            await ctx.sendDocumentFn(String(ctx.chatId), res.pdfBuffer, res.fileName, caption);
+          } else if (ctx.channel === "telegram") {
+            const { telegramBotService } = await import("./telegramBotService");
+            await telegramBotService.sendDocument(String(ctx.chatId), res.pdfBuffer, res.fileName, caption);
+          } else {
+            const { whatsappBotService } = await import("./whatsappBotService");
+            await whatsappBotService.sendDocumentMessage(String(ctx.chatId), res.pdfBuffer, res.fileName, caption, "application/pdf");
+          }
+        }
+
+        return {
+          success: res.success,
+          source: res.source,
+          book: res.book,
+          chapter: res.chapter,
+          pageNumber: res.pageNumber,
+          pdfUrl: res.pdfUrl,
+          readerUrl: res.readerUrl,
+          message: res.message,
+        };
       }
     } catch (err: any) {
       console.warn(`[SemanticIntentEngine] Tool execution error for ${toolName}:`, err);
