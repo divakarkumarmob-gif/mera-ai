@@ -501,6 +501,56 @@ const rawFunctionDeclarations: any[] = [
     }
   },
   {
+    "name": "set_number_persona",
+    "description": "Assign a custom talking style, tone, language, or persona to ANY specific phone number or contact name whenever Boss tells Friday how to talk to that number.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "targetPhoneOrName": {
+          "type": "STRING",
+          "description": "Phone number or saved contact name"
+        },
+        "personaInstruction": {
+          "type": "STRING",
+          "description": "Exact persona, attitude, tone, and language instructions for this number"
+        },
+        "toneLabel": {
+          "type": "STRING",
+          "description": "Optional short vibe label"
+        }
+      },
+      "required": [
+        "targetPhoneOrName",
+        "personaInstruction"
+      ]
+    }
+  },
+  {
+    "name": "remove_number_persona",
+    "description": "Reset/remove custom persona for a phone number or contact (or 'all').",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "targetPhoneOrName": {
+          "type": "STRING",
+          "description": "Phone number, contact name, or 'all'"
+        }
+      },
+      "required": [
+        "targetPhoneOrName"
+      ]
+    }
+  },
+  {
+    "name": "list_number_personas",
+    "description": "List all phone numbers and contacts with active Boss-assigned custom personas.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
     "name": "set_reminder",
     "description": "Set a reminder or alarm for DK with a specific message and time duration or timestamp.",
     "parameters": {

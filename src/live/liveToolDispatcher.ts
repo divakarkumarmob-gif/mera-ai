@@ -573,6 +573,26 @@ export async function dispatchLiveToolCall(call: any, context: ToolDispatchConte
                     message: `Found ${directives.length} active directives.`,
                   };
                   safeSend(JSON.stringify({ type: "boss_directives_list", directives }));
+                } else if (call.name === "set_number_persona") {
+                  const { targetPhoneOrName, personaInstruction, toneLabel } = call.args || {};
+                  const { contactPersonaService } = await import("../services/contactPersonaService");
+                  result = await contactPersonaService.setPersona(targetPhoneOrName, personaInstruction, {
+                    toneLabel,
+                    setBy: "Boss DK (Live)",
+                  });
+                } else if (call.name === "remove_number_persona") {
+                  const { targetPhoneOrName } = call.args || {};
+                  const { contactPersonaService } = await import("../services/contactPersonaService");
+                  result = await contactPersonaService.removePersona(targetPhoneOrName);
+                } else if (call.name === "list_number_personas") {
+                  const { contactPersonaService } = await import("../services/contactPersonaService");
+                  const list = await contactPersonaService.listPersonas();
+                  result = {
+                    success: true,
+                    count: list.length,
+                    personas: list,
+                    message: list.length === 0 ? "No custom number personas active." : `Found ${list.length} active number personas.`,
+                  };
                 } else if (call.name === "set_reminder") {
                   const { title, timeString, durationMinutes } = call.args || {};
                   const reminder = await toolsEngine.addReminder(title, timeString, durationMinutes, "live_voice");

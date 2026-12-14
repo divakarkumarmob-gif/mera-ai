@@ -496,6 +496,39 @@ export class SemanticIntentEngine {
         },
       },
       {
+        name: "set_number_persona",
+        description: "Assign a custom talking style, tone, language, or persona to ANY specific phone number (saved or unsaved/unknown) or contact name.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            targetPhoneOrName: { type: "STRING", description: "Phone number or saved contact name" },
+            personaInstruction: { type: "STRING", description: "How Friday should talk/behave on this number" },
+            toneLabel: { type: "STRING", description: "Optional short tone label" },
+          },
+          required: ["targetPhoneOrName", "personaInstruction"],
+        },
+      },
+      {
+        name: "remove_number_persona",
+        description: "Remove/reset a custom persona for a phone number or contact (or 'all').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            targetPhoneOrName: { type: "STRING", description: "Phone number, contact name, or 'all'" },
+          },
+          required: ["targetPhoneOrName"],
+        },
+      },
+      {
+        name: "list_number_personas",
+        description: "List all numbers and contacts with active Boss-assigned custom personas.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+          required: [],
+        },
+      },
+      {
         name: "send_whatsapp_message",
         description: "Send a WhatsApp message immediately to any contact or phone number from DK's contacts book.",
         parameters: {
@@ -1215,6 +1248,43 @@ export class SemanticIntentEngine {
         return updated
           ? { success: true, message: `Relationship for ${updated.name} updated to "${args.relation}".` }
           : { success: false, message: `Contact "${args.contactNameOrPhone}" not found.` };
+      }
+
+      if (toolName === "set_number_persona") {
+        if (!ctx.isOwner) {
+          return { success: false, message: "⚠️ Access denied: Sirf Boss (DK) kisi number ka persona set kar sakte hain." };
+        }
+        const { contactPersonaService } = await import("./contactPersonaService");
+        return await contactPersonaService.setPersona(args.targetPhoneOrName, args.personaInstruction, {
+          toneLabel: args.toneLabel,
+          setBy: ctx.senderName || "Boss DK",
+        });
+      }
+
+      if (toolName === "remove_number_persona") {
+        if (!ctx.isOwner) {
+          return { success: false, message: "⚠️ Access denied: Sirf Boss (DK) custom persona hata sakte hain." };
+        }
+        const { contactPersonaService } = await import("./contactPersonaService");
+        return await contactPersonaService.removePersona(args.targetPhoneOrName);
+      }
+
+      if (toolName === "list_number_personas") {
+        if (!ctx.isOwner) {
+          return { success: false, message: "⚠️ Access denied: Sirf Boss (DK) custom personas dekh sakte hain." };
+        }
+        const { contactPersonaService } = await import("./contactPersonaService");
+        const list = await contactPersonaService.listPersonas();
+        return {
+          success: true,
+          count: list.length,
+          personas: list,
+          message:
+            list.length === 0
+              ? "Boss, abhi kisi number par custom persona set nahi hai."
+              : `🎭 Active Personas (${list.length}):\n` +
+                list.map((p, i) => `${i + 1}. ${p.displayName || `+${p.phoneKey}`} (+${p.phoneKey}): ${p.personaInstruction}`).join("\n"),
+        };
       }
 
       if (toolName === "lookup_contact_dp") {

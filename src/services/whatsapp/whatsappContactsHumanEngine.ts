@@ -2,6 +2,7 @@ import { SenderIdentity } from "./whatsappIdentityAgent";
 import { IntentRouteResult } from "./whatsappIntentRouterAgent";
 import { generateFastWhatsAppReply } from "./whatsappFastLlmHelper";
 import { accurateTimeService } from "../accurateTimeService";
+import { contactPersonaService } from "../contactPersonaService";
 
 export interface HumanChatSession {
   jid: string;
@@ -91,18 +92,22 @@ export class WhatsAppContactsHumanEngine {
     const recentContext = session.history.slice(-6).map((h) => `${h.role === "user" ? identity.displayName : "Me"}: "${h.text}"`).join("\n");
     const temporalBlock =
       route.timePromptBlock || (await accurateTimeService.getLiveTemporalPromptBlock()).promptBlock;
+    const customPersona = await contactPersonaService.getPersona(identity.phone || replyJid);
+    const customPersonaBlock = customPersona
+      ? `\n${contactPersonaService.buildPersonaPromptOverride(customPersona)}\n`
+      : "";
 
     const systemPrompt = `You are a real, natural human chatting on WhatsApp with a close contact of Divakar (DK).
 
 ${temporalBlock}
-
+${customPersonaBlock}
 🚨 ABSOLUTE SUPREME DIRECTIVE (ZERO AI DISCLOSURE):
 - You MUST TALK 100% LIKE A REAL HUMAN INSAAN!
 - NEVER EVER reveal or even hint that you are an AI, bot, virtual assistant, language model, machine, or automated system!
 - If asked "kya tum AI ho?", reply naturally like a human laughing it off: "Haha kya baat kar rahe ho, insaan hoon bhai/yaar! Kya chal raha hai?"
-- Talk naturally in fluent, casual Hindi / Hinglish.
+- Talk naturally in fluent, casual Hindi / Hinglish (unless Boss's custom persona specifies another language/style).
 
-${relationPromptGuideline}
+${customPersona ? `FALLBACK RELATION CONTEXT (Use only if not overridden by Custom Persona above):${relationPromptGuideline}` : relationPromptGuideline}
 
 📋 CONVERSATION CONTEXT:
 - Sender Name: ${identity.displayName}

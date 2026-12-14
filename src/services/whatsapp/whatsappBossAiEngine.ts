@@ -812,6 +812,39 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
         },
       },
       {
+        name: "set_number_persona",
+        description: "Assign a custom talking style, tone, language, or persona to ANY specific phone number (saved or unsaved/unknown) or contact name. Use IMMEDIATELY whenever Boss instructs how Friday should talk to a specific number/person (e.g. '9876543210 par professional English me baat karna', 'is number se dost/bhai ki tarah mazaak me baat karo', 'Rahul se strict teacher ki tarah baat karo', '9876543210 par Bhojpuri/pyar/formal tone me reply dena').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            targetPhoneOrName: { type: "STRING", description: "Phone number (e.g. '9876543210', '+919876543210') or saved contact name (e.g. 'Rahul')" },
+            personaInstruction: { type: "STRING", description: "Detailed instruction of the exact persona, attitude, language, and style to adopt for this number" },
+            toneLabel: { type: "STRING", description: "Optional short label for the vibe/persona (e.g. 'Professional', 'Funny Buddy', 'Strict', 'Sweet', 'Bhojpuri')" },
+          },
+          required: ["targetPhoneOrName", "personaInstruction"],
+        },
+      },
+      {
+        name: "remove_number_persona",
+        description: "Remove/reset the custom persona for a specific phone number or contact (e.g. '9876543210 par ab normal baat karo', 'Rahul ka custom persona hata do', 'saare number personas reset karo'). Pass 'all' to reset all.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            targetPhoneOrName: { type: "STRING", description: "Phone number, saved contact name, or 'all'" },
+          },
+          required: ["targetPhoneOrName"],
+        },
+      },
+      {
+        name: "list_number_personas",
+        description: "List all phone numbers and contacts that currently have a Boss-assigned custom persona.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+          required: [],
+        },
+      },
+      {
         name: "list_contacts",
         description: "List or search all contacts, friends, family members, and saved phone numbers in DK's contacts book. Use when Boss asks 'mere dost kaun kaun hain', 'mere contacts dikhao', 'dosto ke naam batao', 'list contacts', 'kiska number save hai', or queries any saved relationship.",
         parameters: {
@@ -2012,6 +2045,7 @@ ${intimateCompanionPrompts}
 - Understand pronouns ("isko", "inhe", "ise", "unko", "usko", "use", "in logo ko") like a real, intelligent human assistant:
   • If Boss previously sent a number/contact, or swiped on a message, and says "isko msg karo...", "isko bol do...", "inhe message kar do...", the pronoun "isko/inhe" refers to that EXACT phone number or person! Call 'send_whatsapp_message' (channel 'whatsapp2') immediately.
   • If Boss says "isko save karo [Name]" or "ye [Name] ka number hai", call 'save_contact' to link the number with the name.
+  • If Boss tells you HOW to talk to a specific phone number or contact (e.g. "9876543210 par professional English me baat karo", "is number par dost/bhai/strict/sweet/Bhojpuri style me baat karna", "isko aise reply dena..."), IMMEDIATELY call 'set_number_persona' with that number/name and persona instruction! If Boss says "is number par ab normal baat karo" or "persona hata do", call 'remove_number_persona'.
   • If Boss says "Jao [Name] ko manao", YOU MUST CALL 'send_whatsapp_message' with the composed message! NEVER simulate sending in text without calling the tool!
 
 🚨 STRICT ANTI-HALLUCINATION & TOOL CALLING LAW:
@@ -2406,6 +2440,43 @@ This format MUST be used:
           return updated
             ? { success: true, message: `Relationship for ${updated.name} successfully updated to "${args.relation}". Friday will treat them with special tailored warmth!` }
             : { success: false, message: `Contact "${args.contactNameOrPhone}" not found to update relation.` };
+        }
+
+        if (toolName === "set_number_persona") {
+          const { contactPersonaService } = await import("../contactPersonaService");
+          return await contactPersonaService.setPersona(args.targetPhoneOrName, args.personaInstruction, {
+            toneLabel: args.toneLabel,
+            setBy: senderName || "Boss DK",
+          });
+        }
+
+        if (toolName === "remove_number_persona") {
+          const { contactPersonaService } = await import("../contactPersonaService");
+          return await contactPersonaService.removePersona(args.targetPhoneOrName);
+        }
+
+        if (toolName === "list_number_personas") {
+          const { contactPersonaService } = await import("../contactPersonaService");
+          const list = await contactPersonaService.listPersonas();
+          return {
+            success: true,
+            count: list.length,
+            personas: list.map((p) => ({
+              target: p.displayName ? `${p.displayName} (+${p.phoneKey})` : `+${p.phoneKey}`,
+              personaInstruction: p.personaInstruction,
+              toneLabel: p.toneLabel,
+            })),
+            message:
+              list.length === 0
+                ? "Boss, abhi kisi number par koi custom persona set nahi hai."
+                : `🎭 *Active Per-Number Personas (${list.length}):*\n\n` +
+                  list
+                    .map(
+                      (p, i) =>
+                        `${i + 1}. *${p.displayName ? `${p.displayName} (+${p.phoneKey})` : `+${p.phoneKey}`}*\n   _${p.personaInstruction}_`
+                    )
+                    .join("\n\n"),
+          };
         }
 
         if (toolName === "list_contacts") {

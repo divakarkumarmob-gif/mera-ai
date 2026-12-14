@@ -8,6 +8,7 @@ import { QuotedMessageContext } from "./whatsappTypes";
 import { whatsappDailyQuotaEngine } from "./whatsappDailyQuotaEngine";
 import { buildGeminiChatHistory } from "../../utils/geminiHistoryHelper";
 import { accurateTimeService } from "../accurateTimeService";
+import { contactPersonaService } from "../contactPersonaService";
 
 const replyLimitsCol = () => db.collection("whatsapp_reply_limits");
 const replyCountsCol = () => db.collection("whatsapp_reply_counts");
@@ -420,11 +421,15 @@ export class WhatsAppAutoReplyEngine {
     const recentContactMsgs = await whatsappHistoryEngine.getRecentContactContext(senderPhone, 8);
     const recentChatHistory = whatsappHistoryEngine.formatConversationTranscript(recentContactMsgs);
     const { promptBlock: temporalBlock } = await accurateTimeService.getLiveTemporalPromptBlock();
+    const customPersona = await contactPersonaService.getPersona(senderPhone);
+    const customPersonaBlock = customPersona
+      ? `\n${contactPersonaService.buildPersonaPromptOverride(customPersona)}\n`
+      : "";
 
     const prompt = `You are replying on DK's (Divakar Kumar) personal WhatsApp account.
 
 ${temporalBlock}
-
+${customPersonaBlock}
 CRITICAL MANDATE ON IDENTITY & PERSONA:
 - DK (Divakar Kumar) is the HUMAN OWNER of this account and your Boss.
 - YOU ARE FRIDAY: DK's personal AI companion & executive assistant.

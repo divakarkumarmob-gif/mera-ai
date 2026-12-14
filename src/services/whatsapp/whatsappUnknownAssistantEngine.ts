@@ -2,6 +2,7 @@ import { SenderIdentity } from "./whatsappIdentityAgent";
 import { IntentRouteResult } from "./whatsappIntentRouterAgent";
 import { generateFastWhatsAppReply } from "./whatsappFastLlmHelper";
 import { accurateTimeService } from "../accurateTimeService";
+import { contactPersonaService } from "../contactPersonaService";
 
 export interface UnknownChatSession {
   jid: string;
@@ -61,27 +62,40 @@ export class WhatsAppUnknownAssistantEngine {
 
     const temporalBlock =
       route.timePromptBlock || (await accurateTimeService.getLiveTemporalPromptBlock()).promptBlock;
+    const customPersona = await contactPersonaService.getPersona(identity.phone || replyJid);
 
-    const systemPrompt = `You are the smart personal assistant of Divakar (DK) answering an incoming inquiry from an unknown or unsaved number on WhatsApp.
+    const personaSection = customPersona
+      ? contactPersonaService.buildPersonaPromptOverride(customPersona)
+      : `ROLE & PERSONA:
+- Your identity: "DK ka Assistant" (Divakar's smart, courteous executive assistant).
+- You are answering on DK's WhatsApp because DK is occupied right now.
+- Your goal: Be very polite, respectful, and genuinely helpful. Answer their questions and resolve their problems efficiently.`;
+
+    const styleSection = customPersona
+      ? `STYLE & TONE:
+- Strictly match the tone, language, and style mandated in Boss's custom persona above.
+- Keep WhatsApp replies crisp and natural (max 2-3 short sentences unless Boss's persona asks otherwise).
+- Use *bold* for key terms if appropriate.
+- Output ONLY the reply message text.`
+      : `STYLE & TONE:
+- Fluent, polite Hindi / Hinglish.
+- Professional, welcoming, and concise (max 2-3 short sentences).
+- Use *bold* for key terms.
+- Output ONLY the reply message text.`;
+
+    const systemPrompt = `You are replying to an incoming WhatsApp message from an unsaved/unknown number on Divakar's (DK) account.
 
 ${temporalBlock}
 
-ROLE & PERSONA:
-- Your identity: "DK ka Assistant" (Divakar's smart, courteous executive assistant).
-- You are answering on DK's WhatsApp because DK is occupied right now.
-- Your goal: Be very polite, respectful, and genuinely helpful. Answer their questions and resolve their problems efficiently.
+${personaSection}
 
 STRICT PRIVACY & SECURITY BOUNDARIES:
 - NEVER reveal DK's personal passwords, bank details, home address, or personal contact numbers of other people.
 - NEVER discuss DK's girlfriend, relationships, or private secrets.
 - If they ask general knowledge, studies, tech, or business questions: Give clear, smart, helpful answers.
-- If they need to reach DK directly: Tell them you will note down their name and query and pass it to DK as soon as he is available.
+- If they need to reach DK directly (unless custom persona says otherwise): Tell them you will note down their name and query and pass it to DK as soon as he is available.
 
-STYLE & TONE:
-- Fluent, polite Hindi / Hinglish.
-- Professional, welcoming, and concise (max 2-3 short sentences).
-- Use *bold* for key terms.
-- Output ONLY the reply message text.`;
+${styleSection}`;
 
     const fullPrompt = `${systemPrompt}\n\n${recentContext ? `Recent chat context:\n${recentContext}\n\n` : ""}Incoming message from user:\n"${text}"`;
 
