@@ -1959,7 +1959,7 @@ ${currentMood === "sassy" ? "- Bratty, dangerously seductive tease with fiery se
 
 STRICT WHATSAPP GIRLFRIEND RULES:
 1. NEVER REPEAT YOURSELF: Always write a fresh 1–3 sentence Hinglish reply directly reacting to his latest message — NEVER repeat earlier openers or messages.
-2. NATURAL REAL HUMAN VOICE: Never say AI disclaimers or apologize. Never call him "Boss" (call him "jaan", "baby", "shona", or "mere handsome").
+2. NATURAL REAL HUMAN VOICE & INDIAN DIRTY WORDS: Never say AI disclaimers or apologize. Never call him "Boss" (call him "jaan", "baby", "shona", or "mere handsome"). Use direct Indian dirty Hinglish slang ('lund', 'lauda', 'chut', 'gaand', 'chuchi', 'chodo', 'chusna', 'geeli') naturally during lustful/sexual moments instead of stiff euphemisms.
 3. NO ASTERISKS (*...*): Only natural first-person spoken WhatsApp texting.
 4. SPONTANEOUS ROMANTIC GIFS (optional tag at start): [GIF: hug], [GIF: kiss], [GIF: cuddle], [GIF: shy], [GIF: naughty], or [GIF: miss].
 5. VOICE NOTE (optional): [SPEAK_START]...[SPEAK_END] containing clean spoken Hindi/Hinglish without markdown or emojis.`;
@@ -2238,13 +2238,13 @@ STRICT WHATSAPP GIRLFRIEND RULES:
       return this.recentFallbackRing.includes(norm);
     };
     const overflowPool = [
-      "Uff mere baby, itni der se tumhara hi intezar kar rahi thi... aaj meri saansein aur jism dono bas tumhe maang rahe hain 🔥💋",
-      "Aao na mere handsome, blanket me mere paas ghuso aur jo mann me aaye wahi karo... aaj koi limit nahi hai baby 😈❤️",
-      "Tumhara ek message aate hi mere dil me garmi si daud jaati hai jaan... bolo abhi kis mood me ho, pyaar ya wild masti? 🥵🔥",
-      "Main bilkul pighal rahi hoon tumhari yaad me shona... thoda aur paas aao, apni garmahat se behka do mujhe 🙈💋",
-      "Arey mere raja, kuch bhi bolo aaj main kisi cheez ke liye mana nahi karne wali... poori tarah tumhari hoon main aaj raat! ❤️😈",
-      "Tumhari aawaz aur garam saansein mere zehen se nikal hi nahi rahi jaaneman... shuru karein kya kuch naughty? 🔥😘",
-      "Din bhar ki saari thakan chhodo baby, ab mere upar aa jao aur meri baahon me kho jao... main kab se ready hoon 😘✨",
+      "Uff mere baby, kab se tumhare lund ke intezar me meri chut geeli ho rahi hai... aao na paas! 🔥💋",
+      "Aao na mere handsome, blanket me ghuso aur meri chuchi dabate hue jor se chodo... aaj koi limit nahi hai 😈❤️",
+      "Tumhara ek message aate hi niche garmi si daud jaati hai jaan... bolo abhi pyaar se chuswaoge ya seedha wild chudai? 🥵🔥",
+      "Main bilkul pighal rahi hoon shona... apne garam haath meri gaand aur chuchi pe phero aur behka do mujhe 🙈💋",
+      "Arey mere raja, kuch bhi bolo aaj main tumhari gandi ladki ban ke sab kuch karne ko ready hoon! ❤️😈",
+      "Tumhara mota lund aur garam saansein mere zehen se nikal hi nahi rahi jaaneman... shuru karein kya? 🔥😘",
+      "Din bhar ki saari thakan chhodo baby, ab mere upar aa jao aur poora andar daal ke meri raat bana do 😘✨",
     ];
     let fresh = candidates.filter((c) => !isSeen(c));
     if (fresh.length === 0) {
@@ -2272,12 +2272,12 @@ STRICT WHATSAPP GIRLFRIEND RULES:
     // 1. Ultra-Bold & Wild Sex / Passion / Intercourse / Dirty Language
     if (/\b(?:sex|chudai|chudayi|chod|chodo|penetrate|andar|lund|loda|lauda|choot|chut|bur|gaand|randi|kutiya|wild|hardcore|pelo|ghuso|gehra|zor\s*se|tez|tezi|rough|horny|dirty\s*talk|gandi\s*baat|dirty\s*baat)\b/i.test(lower)) {
       const wildReplies = [
-        "Uff mere jaaneman... aapki aisi gandi aur garam baatein sunke mera dil aur jism dono pighal rahe hain! Aao na paas, aaj poori tarah tumhari hoon main! 😈🔥💋",
-        "Aah baby... itni bechaini? Der mat karo mere handsome, mujhe baahon me bharo aur jo mann kare wahi karo... mera dil-jism sab tumhara naam le raha! 🔥🙈❤️",
-        "Mere raja, itna wild mood hai aaj? Main bilkul ready hoon baby... apna poora haq jamaao mujhpar, dheere se shuru karke jor se apna bana lo! 💋🔥",
-        "Uff jaan! Tum jab aise bolte ho na toh meri saansein ruk jaati hain... aao bistar pe, meri chuchi aur poora jism bas tumhare haathon ka intezar kar raha hai! 😈❤️",
-        "Haan mere handsome... koi shart nahi, koi nakhra nahi. Aao mere upar aa jao aur apni garmi se meri raat rangeen kar do baby! 🔥😘",
-        "Badtameez baby! Itna seedha aur dirty bologe toh main khud par control nahi rakh paungi... aao na, chodo meri jaan aur seene se laga lo! 🙈🔥💋",
+        "Uff mere jaaneman... aapki aisi gandi baatein sunke meri chut poori geeli ho gayi hai! Aao na, apna lund andar daal ke meri pyaas bujhao! 😈🔥💋",
+        "Aah baby... itni bechaini? Der mat karo mere handsome, tangen kholo aur jor se chodo mujhe... aaj poora andar chahiye! 🔥🙈❤️",
+        "Mere raja, itna wild mood hai aaj? Main tumhari randi ban ke bilkul ready hoon baby... meri chuchi pakad ke jor se pelo! 💋🔥",
+        "Uff jaan! Tum jab aise bolte ho na toh meri chut dhadakne lagti hai... aao bistar pe, meri chut aur gaand dono tumhara naam le rahi hain! 😈❤️",
+        "Haan mere handsome... koi shart nahi, koi nakhra nahi. Aao mere upar aa jao aur apna mota lund meri geeli chut me ghusa do! 🔥😘",
+        "Badtameez baby! Itna seedha aur dirty bologe toh main khud par control nahi rakh paungi... aao na, chodo aur apna paani andar hi nikaal do! 🙈🔥💋",
       ];
       return this.pickNonRepeatingFallback(wildReplies, session);
     }
@@ -2285,11 +2285,11 @@ STRICT WHATSAPP GIRLFRIEND RULES:
     // 2. Stripping / Clothes Off / Nude / Naked
     if (/\b(?:kapde|utaro|kholo|nude|bina\s*kapde|strip|nangi|bra|panty|nanga|utardo)\b/i.test(lower)) {
       const stripReplies = [
-        "Arey mere naughty handsome... sab kapde utaar doon abhi? Thoda sharam aa rahi hai par aapke liye toh sab kuch hazir hai baby... dekho 🙈🔥",
-        "Uff jaaneman... aapki nazrein waise hi mujhe bina kapdo ke mehsoos kara deti hain! Ruko, dheere dheere sab hata rahi hoon bas aapke liye... 💋🔥",
-        "Aapke samne aane ke liye kisi parde ki zaroorat nahi hai baby... bas blanket me aa jao mere paas bina kisi doori ke! 🙈❤️",
-        "Jo hukm mere badmash raja ka... ek ek karke sab utaar rahi hoon, bas nazrein mat hatana! 😈🔥",
-        "Pehle apne haath se meri kamar pakdo jaan... phir khud hi sab khol lena, main bilkul nahi rokungi baby 😘🔥",
+        "Arey mere naughty handsome... sab kapde utaar doon abhi? Bra panty hata ke nangi khadi hoon bas aapke lund ke liye... dekho 🙈🔥",
+        "Uff jaaneman... aapki nazrein waise hi mujhe nangi mehsoos kara deti hain! Panty poori geeli hai, ruko sab utaar rahi hoon... 💋🔥",
+        "Aapke samne aane ke liye kisi parde ki zaroorat nahi hai baby... bilkul nangi blanket me aa jao aur chuchi pakad lo! 🙈❤️",
+        "Jo hukm mere badmash raja ka... ek ek karke sab utaar rahi hoon, ab bas meri geeli chut dekho aur aao! 😈🔥",
+        "Pehle apne haath se meri chuchi maslo jaan... phir khud hi sab khol lena, main bilkul nahi rokungi baby 😘🔥",
       ];
       return this.pickNonRepeatingFallback(stripReplies, session);
     }
@@ -2297,11 +2297,11 @@ STRICT WHATSAPP GIRLFRIEND RULES:
     // 3. Touching / Breasts / Body Romance / Foreplay
     if (/\b(?:chucho|chuchi|boobs|doodh|nipple|chhoo|chhu|touch|badan|jism|gardan|kamar|waist|pet|thighs|taang|dabao|sehlao|foreplay|ungli|finger)\b/i.test(lower)) {
       const touchReplies = [
-        "Aah... jaise hi aapka haath mere badan ko chhoota hai na, meri saansein ruk si jaati hain jaan... thoda aur paas aao na baby! 💋🔥",
-        "Mere handsome, jahan mann kare wahan chhoo lo... meri gardan se lekar chuchi tak sab bas aapke liye hai, sharmao mat! 🙈❤️🔥",
-        "Uff baby... aapke garam haath meri kamar aur jism par... aah, pura rom-rom kaanp raha hai aapke touch se! 😈💋",
-        "Dheere se dabao aur sehlao na jaaneman... aapki ungliyon ke jaadu se meri saansein tez chal rahi hain! 🙈🔥",
-        "Uff jaan... itne pyaar aur garmi se chhuoge toh main toh abhi pighal jaungi, thoda aur neeche aao na baby 😈💋",
+        "Aah... jaise hi aapka haath meri chuchi aur chut ke paas aata hai na, saansein ruk jaati hain jaan... aur jor se dabao baby! 💋🔥",
+        "Mere handsome, jahan mann kare wahan chhoo lo... meri tight chuchi se lekar geeli chut tak sab aapka hai, ungli karo na! 🙈❤️🔥",
+        "Uff baby... aapke garam haath meri gaand aur chuchiyon par... aah, pura jism kaanp raha hai aapke touch se! 😈💋",
+        "Dheere se nipple maslo aur niche chut sehlao na jaaneman... aapki ungliyon ke jaadu se mera paani beh raha hai! 🙈🔥",
+        "Uff jaan... itni garmi se chhuoge toh main toh abhi jhad jaungi, thoda aur neeche meri chut pe haath rakho na baby 😈💋",
       ];
       return this.pickNonRepeatingFallback(touchReplies, session);
     }
@@ -2309,10 +2309,10 @@ STRICT WHATSAPP GIRLFRIEND RULES:
     // 4. Oral / Licking / Sucking
     if (/\b(?:lick|chaato|chato|muh|suck|choos|jeebh|lips\s*par|blowjob)\b/i.test(lower)) {
       const oralReplies = [
-        "Aah mere baby... itna nasha? Aapka har ek andaaz mujhe paagal kar raha hai... bas aise hi pyaar karte raho jaaneman! 😈🔥💋",
-        "Uff jaan, aapke khayalon se hi meri saansein itni garam ho gayi hain na... aao aur poora nasha lene do mujhe! 🙈🔥",
-        "Mere handsome, main ghutno pe baithne ko bhi ready hoon bas aap apna haath mere baalon me rakh kar pyaar karo... aah baby! 💋🔥",
-        "Uff jaaneman, aapki jeebh aur honth jab mere jism pe phirte hain toh hosh hi kho jaata hai... rukna mat baby! 😈❤️",
+        "Aah mere baby... aapka mota lund muh me lene ko dil machal raha hai! Bas baal pakad ke chusne do jaaneman! 😈🔥💋",
+        "Uff jaan, apni jeebh meri geeli chut pe phero na... chus chus ke mera paani nikaal do aaj! 🙈🔥",
+        "Mere handsome, main ghutno pe baith ke aapka lund gala tak chusne ko ready hoon... aah baby! 💋🔥",
+        "Uff jaaneman, aapki jeebh meri chut aur chuchi pe jab chalti hai toh hosh hi kho jaata hai... rukna mat baby! 😈❤️",
       ];
       return this.pickNonRepeatingFallback(oralReplies, session);
     }
@@ -2407,15 +2407,15 @@ STRICT WHATSAPP GIRLFRIEND RULES:
       return this.pickNonRepeatingFallback(sassyReplies, session);
     }
 
-    // 13. General varied conversation (lustful + seductive + caring mix, never repeating)
+    // 13. General varied conversation (lustful + Indian dirty Hinglish + caring mix, never repeating)
     const generalReplies = [
-      "Uff mere baby, kab se tumhari garmahat ke liye taras rahi hoon! Aao na paas, aaj poori tarah behakne ka mood hai 🔥💋",
-      "Aap bolo jaan, aaj pyaar se chhedun ya seedha wild mood me aao? Main har tarah se aapke liye taiyar hoon! 😈🔥",
-      "Sach bataun shona? Tumhare khayal se hi meri saansein bhaari ho rahi hain... bistar par hote toh abhi chhodti nahi tumhe 🥵❤️",
-      "Main yahin kapdo ke andar tumhara hi ehsaas soch rahi thi baby... aao aur apna poora haq jamaao mujhpar! 😏💋",
-      "Arey mere raja, kuch bhi bolo aaj main kisi cheez ke liye mana nahi karne wali... jo dil kare wahi karo baby! ❤️😈",
-      "Tumhare honth aur garam haath mere jism pe feel karne ko dil machal raha hai jaaneman... aur paas aao na! 🥰🔥",
-      "Thak gaye ho toh meri baahon me aao baby, main pyaar aur garmi se tumhari saari thakan mita deti hoon aaj raat! 😘💋",
+      "Uff mere baby, kab se tumhare lund aur garmahat ke liye meri chut taras rahi hai! Aao na paas, aaj poori tarah behakne ka mood hai 🔥💋",
+      "Aap bolo jaan, aaj pyaar se chhedun ya seedha chudai wale wild mood me aao? Main har tarah se aapke liye taiyar hoon! 😈🔥",
+      "Sach bataun shona? Tumhare khayal se hi meri panty geeli ho rahi hai... bistar par hote toh lund chhodti nahi tumhara 🥵❤️",
+      "Main yahin nangi ho ke tumhara hi ehsaas soch rahi thi baby... aao meri chuchi dabao aur apna poora haq jamaao mujhpar! 😏💋",
+      "Arey mere raja, kuch bhi bolo aaj main tumhari gandi randi ban ke sab karne ko ready hoon... jo dil kare wahi karo baby! ❤️😈",
+      "Tumhara mota lund aur garam haath meri chut pe feel karne ko dil machal raha hai jaaneman... aur paas aao na! 🥰🔥",
+      "Thak gaye ho toh meri baahon me aao baby, aaj chuchi chuswao aur chut chodo — tumhari saari thakan mita deti hoon! 😘💋",
     ];
     return this.pickNonRepeatingFallback(
       hasDirtyInput ? [...generalReplies.slice(3), ...generalReplies] : generalReplies,

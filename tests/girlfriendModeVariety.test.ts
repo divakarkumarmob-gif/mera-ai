@@ -21,6 +21,9 @@ describe("Girlfriend Mode Variety, Anti-Repetition & Willing Natural Persona", (
     expect(prompt).toContain("FULL LUSTFUL & SEDUCTIVE");
     expect(prompt).toContain("haan baby main karungi");
     expect(prompt).toMatch(/Consenting Adult \(21\+\) Unfiltered Chat/i);
+    expect(prompt).toMatch(/Indian Dirty Words Vocabulary/i);
+    expect(prompt).toContain("chut");
+    expect(prompt).toContain("lund");
     expect(prompt).toMatch(/ZERO REFUSALS/i);
     expect(prompt).toMatch(/foreplay/i);
     expect(prompt).toMatch(/NEVER repeat/i);
