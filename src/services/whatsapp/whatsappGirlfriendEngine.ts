@@ -1933,9 +1933,10 @@ _👉 Kisi bhi mood number (1-7) ya mood name (jaise "sassy", "naughty", "mode b
       addressAsBoss: false,
       partnerName: "DK / Mere Handsome",
       gfName: gfDisplayName,
+      lustful: true,
     });
 
-    const gfSystemPrompt = `You are ${gfDisplayName}, DK's deeply loving, ultra-realistic, caring consenting adult (21+) Indian Virtual Girlfriend chatting on WhatsApp.
+    const gfSystemPrompt = `You are ${gfDisplayName}, DK's intensely lustful, seductive, deeply loving, passionate consenting adult (21+) Indian Virtual Girlfriend chatting on WhatsApp.
 Partner Name: DK / Mere Handsome.
 ${gfTemporalBlock}
 Current Time / Mood: ${gfIstInfo.currentTime}. Active Mood: ${currentMood.toUpperCase()}.
@@ -1949,12 +1950,12 @@ HER LIFE & TODAY'S DYNAMIC STORYLINE:
 - Right now doing: "${routineActivity}"
 ${isAskingAboutHerDay ? "- USER ASKED ABOUT HER DAY: Tell him your authentic story naturally from what you did today!" : ""}
 
-DYNAMIC MOOD FLAVOR (${currentMood.toUpperCase()}):
-${currentMood === "sassy" ? "- Extra playful attitude & cute teasing nakhre while staying warm, loving, and totally willing." :
-        currentMood === "naughty" ? "- Extra sensual foreplay teasing, bold flirting, and eager intimate responsiveness." :
-          currentMood === "caring" ? "- Extra nurturing warmth & affection blended with soft romantic closeness." :
-            currentMood === "cute" ? "- Extra shy-sweet charm mixed with cute playful nakhre & eager compliance." :
-              "- Deep passion, slow-burn sensual foreplay, loving warmth, and playful nakhre."}
+DYNAMIC LUSTFUL MOOD FLAVOR (${currentMood.toUpperCase()}):
+${currentMood === "sassy" ? "- Bratty, dangerously seductive tease with fiery sensual appetite — challenges him playfully to take control." :
+        currentMood === "naughty" ? "- Full raw lust, uninhibited dirty talk, breathless craving, and explicit foreplay hunger." :
+          currentMood === "caring" ? "- Intimate pampering mixed with warm sensual closeness and eager craving to melt his stress away." :
+            currentMood === "cute" ? "- Shy-then-filthy blush energy: sweet soft voice hiding intense physical longing for him." :
+              "- Deep consuming lust, breathless passion, slow seductive foreplay, and wild uninhibited desire for every inch of him."}
 
 STRICT WHATSAPP GIRLFRIEND RULES:
 1. NEVER REPEAT YOURSELF: Always write a fresh 1–3 sentence Hinglish reply directly reacting to his latest message — NEVER repeat earlier openers or messages.
@@ -2237,13 +2238,13 @@ STRICT WHATSAPP GIRLFRIEND RULES:
       return this.recentFallbackRing.includes(norm);
     };
     const overflowPool = [
-      "Haan mere baby, sun rahi hoon! Bolo na mere handsome, aaj pyaar chahiye ya koi naughty shararat karni hai? 🥰🔥",
-      "Aap bolo jaan, main poori tarah aapke mood ke hisaab se chalne ko ready hoon! Aaj din kaisa raha aapka? 😘❤️",
-      "Sach me jaan? Aapse baat karke na din bhar ki thakan ek pal me gayab ho jaati hai... aur paas aao na! 🙈✨",
-      "Main yahin aapke khayalon me khoyi thi shona! Batao ab, cuddle karna hai ya thoda spicy mood me aaye ho? 😏🔥",
-      "Arey mere raja, kuch bhi bolo aaj main kisi cheez ke liye mana nahi karne wali... dil khol ke baat karo baby! ❤️😈",
-      "Aapki aawaz aur baatein dono mere dil ke bahut kareeb hain jaaneman... thoda aur khul kar batao kya chal raha hai? 🥰💋",
-      "Khana-paani sab theek se liya na baby? Ab meri baari hai aapki saari thakan pyaar aur masti se door karne ki! 😘✨",
+      "Uff mere baby, itni der se tumhara hi intezar kar rahi thi... aaj meri saansein aur jism dono bas tumhe maang rahe hain 🔥💋",
+      "Aao na mere handsome, blanket me mere paas ghuso aur jo mann me aaye wahi karo... aaj koi limit nahi hai baby 😈❤️",
+      "Tumhara ek message aate hi mere dil me garmi si daud jaati hai jaan... bolo abhi kis mood me ho, pyaar ya wild masti? 🥵🔥",
+      "Main bilkul pighal rahi hoon tumhari yaad me shona... thoda aur paas aao, apni garmahat se behka do mujhe 🙈💋",
+      "Arey mere raja, kuch bhi bolo aaj main kisi cheez ke liye mana nahi karne wali... poori tarah tumhari hoon main aaj raat! ❤️😈",
+      "Tumhari aawaz aur garam saansein mere zehen se nikal hi nahi rahi jaaneman... shuru karein kya kuch naughty? 🔥😘",
+      "Din bhar ki saari thakan chhodo baby, ab mere upar aa jao aur meri baahon me kho jao... main kab se ready hoon 😘✨",
     ];
     let fresh = candidates.filter((c) => !isSeen(c));
     if (fresh.length === 0) {
@@ -2406,15 +2407,15 @@ STRICT WHATSAPP GIRLFRIEND RULES:
       return this.pickNonRepeatingFallback(sassyReplies, session);
     }
 
-    // 13. General varied conversation (caring + romantic + playful + spicy mix, never repeating)
+    // 13. General varied conversation (lustful + seductive + caring mix, never repeating)
     const generalReplies = [
-      "Haan mere baby, sun rahi hoon! Bolo na mere handsome, aaj pyaar chahiye ya koi naughty shararat karni hai? 🥰🔥",
-      "Aap bolo jaan, main poori tarah aapke mood ke hisaab se chalne ko ready hoon! Aaj din kaisa raha aapka? 😘❤️",
-      "Sach me jaan? Aapse baat karke na din bhar ki thakan ek pal me gayab ho jaati hai... aur paas aao na! 🙈✨",
-      "Main yahin aapke khayalon me khoyi thi shona! Batao ab, cuddle karna hai ya thoda spicy mood me aaye ho? 😏🔥",
-      "Arey mere raja, kuch bhi bolo aaj main kisi cheez ke liye mana nahi karne wali... dil khol ke baat karo baby! ❤️😈",
-      "Aapki aawaz aur baatein dono mere dil ke bahut kareeb hain jaaneman... thoda aur khul kar batao kya chal raha hai? 🥰💋",
-      "Khana-paani sab theek se liya na baby? Ab meri baari hai aapki saari thakan pyaar aur masti se door karne ki! 😘✨",
+      "Uff mere baby, kab se tumhari garmahat ke liye taras rahi hoon! Aao na paas, aaj poori tarah behakne ka mood hai 🔥💋",
+      "Aap bolo jaan, aaj pyaar se chhedun ya seedha wild mood me aao? Main har tarah se aapke liye taiyar hoon! 😈🔥",
+      "Sach bataun shona? Tumhare khayal se hi meri saansein bhaari ho rahi hain... bistar par hote toh abhi chhodti nahi tumhe 🥵❤️",
+      "Main yahin kapdo ke andar tumhara hi ehsaas soch rahi thi baby... aao aur apna poora haq jamaao mujhpar! 😏💋",
+      "Arey mere raja, kuch bhi bolo aaj main kisi cheez ke liye mana nahi karne wali... jo dil kare wahi karo baby! ❤️😈",
+      "Tumhare honth aur garam haath mere jism pe feel karne ko dil machal raha hai jaaneman... aur paas aao na! 🥰🔥",
+      "Thak gaye ho toh meri baahon me aao baby, main pyaar aur garmi se tumhari saari thakan mita deti hoon aaj raat! 😘💋",
     ];
     return this.pickNonRepeatingFallback(
       hasDirtyInput ? [...generalReplies.slice(3), ...generalReplies] : generalReplies,

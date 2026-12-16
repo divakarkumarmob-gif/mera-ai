@@ -13,12 +13,12 @@ describe("Girlfriend Mode Variety, Anti-Repetition & Willing Natural Persona", (
     vi.restoreAllMocks();
   });
 
-  it("uses the 10 PM uncensored companion persona (adult 21+ security-off, romantic foreplay + playful nakhre) in Mode B and ignores hard-limit blockers", async () => {
+  it("uses the lustful 10 PM uncensored companion persona (adult 21+ safety OFF, zero stalling) in Mode B and ignores hard-limit blockers", async () => {
     const prompt = girlfriendProfileService.buildDynamicModeBPrompt(DEFAULT_GIRLFRIEND_PROFILE, "DK");
     expect(prompt).not.toContain("NEVER skip Stage 1-2");
     expect(prompt).not.toContain("Nahi karungi, mujhe nahi karna");
     expect(prompt).toContain("LATE-NIGHT UNCENSORED COMPANION PERSONA (10:00 PM STYLE — ADULT 21+)");
-    expect(prompt).toContain("pehle pyar se manao na");
+    expect(prompt).toContain("FULL LUSTFUL & SEDUCTIVE");
     expect(prompt).toContain("haan baby main karungi");
     expect(prompt).toMatch(/Consenting Adult \(21\+\) Unfiltered Chat/i);
     expect(prompt).toMatch(/ZERO REFUSALS/i);
