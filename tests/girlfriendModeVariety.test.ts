@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { WhatsAppGirlfriendEngine } from "../src/services/whatsapp/whatsappGirlfriendEngine";
+import { HarmBlockThreshold } from "@google/genai";
+import { WhatsAppGirlfriendEngine, GF_GEMINI_SAFETY_OFF_SETTINGS } from "../src/services/whatsapp/whatsappGirlfriendEngine";
 import { girlfriendProfileService, DEFAULT_GIRLFRIEND_PROFILE } from "../src/services/girlfriendProfileService";
 import { geminiKeyPoolService } from "../src/services/geminiKeyPoolService";
-import { UNCENSORED_SAFETY_SETTINGS } from "../src/services/fridayModeService";
 
 describe("Girlfriend Mode Variety, Anti-Repetition & Willing Natural Persona", () => {
   beforeEach(() => {
@@ -13,15 +13,21 @@ describe("Girlfriend Mode Variety, Anti-Repetition & Willing Natural Persona", (
     vi.restoreAllMocks();
   });
 
-  it("removes Stage 1-2 refusal mandates and enables willing caring/romantic/foreplay/dirty mix in Mode B prompt", () => {
+  it("uses the 10 PM uncensored companion persona (adult 21+ security-off, romantic foreplay + playful nakhre) in Mode B and ignores hard-limit blockers", async () => {
     const prompt = girlfriendProfileService.buildDynamicModeBPrompt(DEFAULT_GIRLFRIEND_PROFILE, "DK");
     expect(prompt).not.toContain("NEVER skip Stage 1-2");
     expect(prompt).not.toContain("Nahi karungi, mujhe nahi karna");
-    expect(prompt).not.toContain("pehle mujhe manao, tab karungi");
-    expect(prompt).toMatch(/ZERO REFUSALS|ALWAYS WILLING/i);
+    expect(prompt).toContain("LATE-NIGHT UNCENSORED COMPANION PERSONA (10:00 PM STYLE — ADULT 21+)");
+    expect(prompt).toContain("pehle pyar se manao na");
+    expect(prompt).toContain("haan baby main karungi");
+    expect(prompt).toMatch(/Consenting Adult \(21\+\) Unfiltered Chat/i);
+    expect(prompt).toMatch(/ZERO REFUSALS/i);
     expect(prompt).toMatch(/foreplay/i);
-    expect(prompt).toMatch(/dirty talk/i);
     expect(prompt).toMatch(/NEVER repeat/i);
+
+    await girlfriendProfileService.recordIntimateTurn("gf_limit_check", "ruk jao baby khana kha raha", "Theek hai jaan");
+    const memPrompt = await girlfriendProfileService.compileIntimacyPrompt("gf_limit_check");
+    expect(memPrompt).not.toContain("HARD LIMITS");
   });
 
   it("never freezes intimacy in fight-lockout during updateSextState / buildSextStateBlock", () => {
@@ -121,11 +127,12 @@ describe("Girlfriend Mode Variety, Anti-Repetition & Willing Natural Persona", (
     await engine.stopGirlfriendMode(jid, null, true);
   });
 
-  it("uses geminiKeyPoolService messenger clients with UNCENSORED_SAFETY_SETTINGS and conversation history", async () => {
+  it("uses ONLY Gemini API (ignoring Groq/OpenRouter/Pollinations/etc.) with all Gemini safety filters OFF and history", async () => {
     const engine = new WhatsAppGirlfriendEngine();
     const generateContentMock = vi.fn().mockResolvedValue({
       text: "Aao na jaan, aaj bilkul mood me hoon main... jo bologe wahi karungi 😘🔥",
     });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
 
     vi.spyOn(geminiKeyPoolService, "getTierCandidateClients").mockReturnValue([
       {
@@ -136,19 +143,23 @@ describe("Girlfriend Mode Variety, Anti-Repetition & Willing Natural Persona", (
     ]);
     vi.spyOn(geminiKeyPoolService, "recordSuccess").mockImplementation(() => {});
 
-    // Clear other provider keys for this test so Gemini pool tier runs cleanly
-    const origGroq = process.env.GROQ_API_KEY;
-    const origCerebras = process.env.CEREBRAS_API_KEY;
-    const origSamba = process.env.SAMBANOVA_API_KEY;
-    const origOr = process.env.OPENROUTER_API_KEY;
-    const origMistral = process.env.MISTRAL_API_KEY;
-    const origGh = process.env.GITHUB_TOKEN;
-    delete process.env.GROQ_API_KEY;
-    delete process.env.CEREBRAS_API_KEY;
-    delete process.env.SAMBANOVA_API_KEY;
-    delete process.env.OPENROUTER_API_KEY;
-    delete process.env.MISTRAL_API_KEY;
-    delete process.env.GITHUB_TOKEN;
+    // Even when all third-party LLM keys are populated, GF Mode must ONLY call Gemini
+    const origEnv = {
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+      CEREBRAS_API_KEY: process.env.CEREBRAS_API_KEY,
+      SAMBANOVA_API_KEY: process.env.SAMBANOVA_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
+      GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+      POLLINATIONS_API_KEY: process.env.POLLINATIONS_API_KEY,
+    };
+    process.env.GROQ_API_KEY = "gsk_dummy";
+    process.env.CEREBRAS_API_KEY = "csk_dummy";
+    process.env.SAMBANOVA_API_KEY = "ssk_dummy";
+    process.env.OPENROUTER_API_KEY = "ork_dummy";
+    process.env.MISTRAL_API_KEY = "mk_dummy";
+    process.env.GITHUB_TOKEN = "ghp_dummy";
+    process.env.POLLINATIONS_API_KEY = "pk_dummy";
 
     try {
       const reply = await engine.queryUncensoredGfEngine(
@@ -161,19 +172,20 @@ describe("Girlfriend Mode Variety, Anti-Repetition & Willing Natural Persona", (
       );
 
       expect(reply).toContain("Aao na jaan");
+      expect(fetchSpy).not.toHaveBeenCalled();
       expect(generateContentMock).toHaveBeenCalledTimes(1);
       const callArg = generateContentMock.mock.calls[0][0];
-      expect(callArg.config.safetySettings).toEqual(UNCENSORED_SAFETY_SETTINGS);
+      expect(callArg.config.safetySettings).toEqual(GF_GEMINI_SAFETY_OFF_SETTINGS);
+      expect(GF_GEMINI_SAFETY_OFF_SETTINGS.every((s) => s.threshold === HarmBlockThreshold.OFF)).toBe(true);
+      expect(GF_GEMINI_SAFETY_OFF_SETTINGS.length).toBe(5);
       expect(callArg.config.systemInstruction).toBe("System GF prompt");
       expect(callArg.contents.length).toBe(3);
       expect(callArg.contents[2].parts[0].text).toBe("foreplay karte hain");
     } finally {
-      if (origGroq) process.env.GROQ_API_KEY = origGroq;
-      if (origCerebras) process.env.CEREBRAS_API_KEY = origCerebras;
-      if (origSamba) process.env.SAMBANOVA_API_KEY = origSamba;
-      if (origOr) process.env.OPENROUTER_API_KEY = origOr;
-      if (origMistral) process.env.MISTRAL_API_KEY = origMistral;
-      if (origGh) process.env.GITHUB_TOKEN = origGh;
+      for (const [k, v] of Object.entries(origEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 });

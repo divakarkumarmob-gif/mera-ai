@@ -2,7 +2,8 @@ import { SenderIdentity } from "./whatsappIdentityAgent";
 import { IntentRouteResult } from "./whatsappIntentRouterAgent";
 import { generateFastWhatsAppReply } from "./whatsappFastLlmHelper";
 import { accurateTimeService } from "../accurateTimeService";
-import { contactPersonaService } from "../contactPersonaService";
+import { contactPersonaService, ContactPersonaConfig } from "../contactPersonaService";
+import { UNCENSORED_SAFETY_SETTINGS } from "../fridayModeService";
 
 export interface HumanChatSession {
   jid: string;
@@ -20,9 +21,76 @@ export class WhatsAppContactsHumanEngine {
   public static readonly MEDIUM_MODEL_CHAIN = [
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
   ];
+
+  private normalizeCompare(text: string): string {
+    return (text || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  }
+
+  private isRepeatedReply(candidate: string, history: Array<{ role: "user" | "model"; text: string }>): boolean {
+    const normCand = this.normalizeCompare(candidate);
+    if (!normCand) return false;
+    return history
+      .filter((h) => h.role === "model")
+      .slice(-6)
+      .some((h) => this.normalizeCompare(h.text) === normCand);
+  }
+
+  private pickNonRepeatingFallback(
+    identity: SenderIdentity,
+    customPersona: ContactPersonaConfig | null,
+    history: Array<{ role: "user" | "model"; text: string }>
+  ): string {
+    let candidates: string[];
+    const instrLower = (customPersona?.personaInstruction || "").toLowerCase();
+
+    if (customPersona) {
+      if (/\b(respect|ji|jii|aap|iz[sz]at|polite|formal|ma'?am|sir)\b/i.test(instrLower)) {
+        candidates = [
+          `Ji ${identity.displayName} ji, bataiye kaise madad kar sakta hoon aapki? 😊`,
+          `Bilkul ji! Sun raha hoon, aage bataiye kya baat hai? 🙏`,
+          `Ji haan, sab theek hai yahan — aap bataiye aaj kaise yaad kiya ji? ✨`,
+          `Ji zaroor, aapki baat dhyan se sun raha hoon — boliye na! 😊`,
+        ];
+      } else if (/\b(funny|comedy|masti|dost|bro|yaar|roast|banter)\b/i.test(instrLower)) {
+        candidates = [
+          `Haha aur bata ${identity.displayName}, aaj kya naya scene chal raha hai? 😄`,
+          `Oye kya haal chaal bhai! Bata na kya chal raha aajkal? 😎`,
+          `Arre waah, tu bhi na! Chalo batao aage kya plan hai? 😂`,
+          `Sahi ja rahe ho boss! Aur sunao kya khabar hai? 🔥`,
+        ];
+      } else {
+        candidates = [
+          `Haan ${identity.displayName}, batao na kya baat hai? Sun raha hoon! 😊`,
+          `Bilkul, aage bataiye — aur sab kaisa chal raha hai? ✨`,
+          `Samajh gaya! Aap batao kya chal raha hai dimaag me? 👍`,
+          `Haanji, boliye — poori tarah sun raha hoon aapko! 😊`,
+        ];
+      }
+    } else if (identity.role === "MOM" || identity.role === "DAD") {
+      candidates = [
+        "Haan ji, DK abhi kisi zaroori kaam me laga hai, thodi der me free hoke aapko call karega! 🙏",
+        "Ji sab theek hai yahan! DK bas thoda kaam me hai, free hote hi baat karega aapse 🙏",
+        "Aap chinta mat kijiye ji, main DK ko bata dunga ki aapka message aaya tha ❤️",
+      ];
+    } else if (identity.role === "GIRLFRIEND") {
+      candidates = [
+        "Arey baby! DK abhi thoda busy hai, par maine bol diya hai, wo jaldi hi reply karega aapko ❤️",
+        "Jaan, DK bas abhi ek kaam nipta raha hai — free hote hi sabse pehle aapko hi msg karega 😘",
+        "Suno, DK thoda busy chal raha abhi, par aapka message dekh ke turant reply dega ❤️",
+      ];
+    } else {
+      candidates = [
+        `Haan ${identity.displayName}, bata kya haal hai? DK abhi thoda busy hai, par main sun raha hoon! 👍`,
+        "Arey bhai, DK abhi thoda kaam me fasa hai — tu bata kya scene chal raha hai? 😄",
+        "Sahi hai bhai! DK thoda busy hai abhi, free hote hi call/msg karta hai 👍",
+      ];
+    }
+
+    const fresh = candidates.filter((c) => !this.isRepeatedReply(c, history));
+    const pool = fresh.length > 0 ? fresh : candidates;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
 
   /**
    * Resets all in-memory human sessions at 3:00 AM IST circadian reset
@@ -89,22 +157,32 @@ export class WhatsAppContactsHumanEngine {
 - Answer whatever they ask directly and intelligently. If asking about DK, say DK is busy and will get back shortly.`;
     }
 
-    const recentContext = session.history.slice(-6).map((h) => `${h.role === "user" ? identity.displayName : "Me"}: "${h.text}"`).join("\n");
     const temporalBlock =
       route.timePromptBlock || (await accurateTimeService.getLiveTemporalPromptBlock()).promptBlock;
-    const customPersona = await contactPersonaService.getPersona(identity.phone || replyJid);
+    const customPersona = await contactPersonaService.getPersonaForSender(
+      identity.phone || replyJid,
+      identity.contactName || identity.displayName
+    );
     const customPersonaBlock = customPersona
       ? `\n${contactPersonaService.buildPersonaPromptOverride(customPersona)}\n`
       : "";
 
-    const systemPrompt = `You are a real, natural human chatting on WhatsApp with a close contact of Divakar (DK).
+    const recentModelLines = session.history
+      .filter((h) => h.role === "model")
+      .slice(-4)
+      .map((h) => `- "${h.text.slice(0, 120)}"`);
+    const antiRepeatBlock = recentModelLines.length > 0
+      ? `\n[ANTI-REPETITION RULE]: DO NOT repeat or paraphrase your previous replies:\n${recentModelLines.join("\n")}\nWrite a fresh natural reply directly responding to their latest message.`
+      : "";
+
+    const systemPrompt = `You are a real, natural human chatting on WhatsApp with ${identity.displayName}.
 
 ${temporalBlock}
 ${customPersonaBlock}
 🚨 ABSOLUTE SUPREME DIRECTIVE (ZERO AI DISCLOSURE):
 - You MUST TALK 100% LIKE A REAL HUMAN INSAAN!
 - NEVER EVER reveal or even hint that you are an AI, bot, virtual assistant, language model, machine, or automated system!
-- If asked "kya tum AI ho?", reply naturally like a human laughing it off: "Haha kya baat kar rahe ho, insaan hoon bhai/yaar! Kya chal raha hai?"
+- If asked "kya tum AI ho?", reply naturally like a human laughing it off.
 - Talk naturally in fluent, casual Hindi / Hinglish (unless Boss's custom persona specifies another language/style).
 
 ${customPersona ? `FALLBACK RELATION CONTEXT (Use only if not overridden by Custom Persona above):${relationPromptGuideline}` : relationPromptGuideline}
@@ -112,42 +190,50 @@ ${customPersona ? `FALLBACK RELATION CONTEXT (Use only if not overridden by Cust
 📋 CONVERSATION CONTEXT:
 - Sender Name: ${identity.displayName}
 - Sender Relation: ${identity.relation || "Contact"}
-${route.memoryContext ? `\n🧠 RECALLED RELEVANT CONTEXT:\n${route.memoryContext}` : ""}
-${recentContext ? `\n💬 TODAY'S RECENT CHAT:\n${recentContext}` : ""}
+${route.memoryContext ? `\n🧠 RECALLED RELEVANT CONTEXT:\n${route.memoryContext}` : ""}${antiRepeatBlock}
 
 FORMATTING RULES:
-- Use standard WhatsApp style (crisp, human-length texts).
-- Do not write giant robotic essays. Keep it natural (1-3 sentences like real WhatsApp texting).
-- Use *bold* for emphasis, normal casual punctuation.
-- Output ONLY the reply message text without any prefixes.`;
+- Use standard WhatsApp style (crisp, natural 1-3 sentences).
+- Output ONLY the reply message text without any prefixes or quotes.`;
 
-    const fullPrompt = `${systemPrompt}\n\nIncoming message from ${identity.displayName}:\n"${text}"`;
-
-    const reply = await generateFastWhatsAppReply({
-      prompt: fullPrompt,
+    let reply = await generateFastWhatsAppReply({
+      systemInstruction: systemPrompt,
+      history: session.history,
+      prompt: text,
       models: WhatsAppContactsHumanEngine.MEDIUM_MODEL_CHAIN,
       tier: "messenger",
-      timeoutMs: 5500,
-      maxOutputTokens: 200,
+      timeoutMs: 8000,
+      maxOutputTokens: 220,
+      temperature: 0.85,
+      safetySettings: customPersona ? (UNCENSORED_SAFETY_SETTINGS as any) : undefined,
       taskLabel: "ContactsHumanEngine",
     });
 
-    if (reply) {
-      // Record turn in session history
-      session.history.push({ role: "user", text });
-      session.history.push({ role: "model", text: reply });
-      if (session.history.length > 20) session.history = session.history.slice(-20);
-      return reply;
+    if (reply && this.isRepeatedReply(reply, session.history)) {
+      const retry = await generateFastWhatsAppReply({
+        systemInstruction: `${systemPrompt}\n\n[URGENT VARIATION OVERRIDE]: You ALREADY sent "${reply}" earlier! Write a COMPLETELY DIFFERENT, natural response.`,
+        history: session.history,
+        prompt: text,
+        models: WhatsAppContactsHumanEngine.MEDIUM_MODEL_CHAIN,
+        tier: "messenger",
+        timeoutMs: 8000,
+        maxOutputTokens: 220,
+        temperature: 0.95,
+        safetySettings: customPersona ? (UNCENSORED_SAFETY_SETTINGS as any) : undefined,
+        taskLabel: "ContactsHumanEngineRetry",
+      });
+      if (retry && !this.isRepeatedReply(retry, session.history)) {
+        reply = retry;
+      } else {
+        reply = null;
+      }
     }
 
-    // Natural human fallback
-    if (identity.role === "MOM" || identity.role === "DAD") {
-      return "Haan ji, DK abhi kisi zaroori kaam me laga hai, thodi der me free hoke aapko call karega! 🙏";
-    } else if (identity.role === "GIRLFRIEND") {
-      return "Arey baby! DK abhi thoda busy hai, par maine bol diya hai, wo jaldi hi reply karega aapko ❤️";
-    } else {
-      return "Arey bhai, DK abhi thoda busy hai kisi kaam me. Jaise hi free hoga baat karta hai 👍";
-    }
+    const finalReply = reply || this.pickNonRepeatingFallback(identity, customPersona, session.history);
+    session.history.push({ role: "user", text });
+    session.history.push({ role: "model", text: finalReply });
+    if (session.history.length > 20) session.history = session.history.slice(-20);
+    return finalReply;
   }
 }
 

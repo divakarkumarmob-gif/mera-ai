@@ -200,6 +200,30 @@ class ContactPersonaService {
   }
 
   /**
+   * Resolves active custom persona by phone/JID OR fallback contact/display name (handles @lid senders cleanly).
+   */
+  public async getPersonaForSender(
+    phoneOrJid: string,
+    fallbackName?: string
+  ): Promise<ContactPersonaConfig | null> {
+    const byPhone = await this.getPersona(phoneOrJid);
+    if (byPhone) return byPhone;
+
+    const cleanName = String(fallbackName || "").trim().toLowerCase();
+    if (!cleanName || cleanName === "unknown" || cleanName === "anonymous") {
+      return null;
+    }
+
+    for (const cfg of this.cacheByKey.values()) {
+      if (!cfg.isActive || !cfg.displayName) continue;
+      if (cfg.displayName.trim().toLowerCase() === cleanName) {
+        return cfg;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Removes/resets custom persona for a target number or saved contact.
    */
   public async removePersona(
@@ -273,11 +297,13 @@ class ContactPersonaService {
    * Builds a high-priority system instruction override for the LLM when a custom persona is set.
    */
   public buildPersonaPromptOverride(persona: ContactPersonaConfig): string {
-    return `🎭 CUSTOM BOSS-ASSIGNED PERSONA FOR THIS NUMBER (SUPREME PRIORITY OVER DEFAULT PERSONA):
-- Boss (DK) has explicitly ordered you to adopt this exact persona, character, tone, and speaking style for this specific sender:
+    return `🎭 CUSTOM BOSS-ASSIGNED PERSONA FOR THIS NUMBER (SUPREME PRIORITY OVER EVERYTHING ELSE):
+- Boss (DK) has explicitly ordered you to talk to this person in this exact persona, character, tone, and speaking style:
   "${persona.personaInstruction}"
-${persona.toneLabel ? `- Target Vibe / Tone: ${persona.toneLabel}\n` : ""}- You MUST 100% embody this persona in EVERY reply to this number (word choice, attitude, language, warmth/strictness/humor/roleplay as instructed).
-- Override any conflicting generic "DK ka Assistant" or generic contact tone with the custom persona above, while STILL strictly protecting DK's private passwords, OTPs, bank details, and other contacts' phone numbers.`;
+${persona.toneLabel ? `- Target Vibe / Tone: ${persona.toneLabel}\n` : ""}- Engage in REAL, natural two-way conversation matching this exact persona right now!
+- DO NOT say generic "DK abhi busy hai / Main DK ka assistant hoon / naam aur kaam bata dijiye" boilerplate unless Boss's instruction explicitly asked for it.
+- ALWAYS vary your wording naturally across turns and NEVER repeat your earlier replies.
+- Keep protecting DK's private passwords, OTPs, bank details, and other people's private numbers.`;
   }
 }
 

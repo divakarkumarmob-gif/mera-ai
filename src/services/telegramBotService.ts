@@ -2879,13 +2879,16 @@ This format MUST be used:
       });
     }
 
-    // 2. Handle /start, "start bot", and greeting commands
+    const isActiveGfChat = Boolean(chatId && this.isGirlfriendModeActive(chatId));
+
+    // 2. Handle /start, "start bot", and greeting commands (skip generic Boss greeting while chatting in GF Mode)
     const cleanText = (text || "").trim();
-    const isPureGreeting =
+    const isPureGreeting = !isActiveGfChat && (
       /^(?:hi|hello|hey|namaste|hlo|helo|hy|suno|oye|listen|gm|good\s*morning|good\s*evening)?\s*(?:@?friday|fridaay|fraiday|fryday)[!?.]*$/i.test(cleanText) ||
       /^(?:@?friday|fridaay|fraiday|fryday)\s*(?:hi|hello|hey|namaste|hlo|helo|hy)[!?.]*$/i.test(cleanText) ||
       /^(?:hi|hello|hey|namaste|hlo|helo|hy)\s+@?friday\b[!?.]*$/i.test(cleanText) ||
-      /^(?:hi|hello|hey|namaste|hlo|helo|hy|good\s*morning|good\s*evening|kese\s*ho|kaise\s*ho)[!?.]*$/i.test(cleanText);
+      /^(?:hi|hello|hey|namaste|hlo|helo|hy|good\s*morning|good\s*evening|kese\s*ho|kaise\s*ho)[!?.]*$/i.test(cleanText)
+    );
 
     if (isPureGreeting) {
       if (isOwner) {

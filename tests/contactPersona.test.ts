@@ -62,8 +62,8 @@ describe("Per-Number Custom Persona System (Boss-Assigned)", () => {
     const capturedPrompts: string[] = [];
     const mockClient: any = {
       models: {
-        generateContent: vi.fn().mockImplementation(async ({ contents }: any) => {
-          capturedPrompts.push(contents?.[0]?.parts?.[0]?.text || "");
+        generateContent: vi.fn().mockImplementation(async ({ contents, config }: any) => {
+          capturedPrompts.push(config?.systemInstruction || contents?.[0]?.parts?.[0]?.text || "");
           return { text: "Mock custom persona reply" };
         }),
       },
@@ -173,5 +173,89 @@ describe("Per-Number Custom Persona System (Boss-Assigned)", () => {
     );
     expect(explicitStop).not.toBeNull();
     expect(explicitStop?.action).toBe("stop");
+  });
+
+  it("matches custom persona even for @lid senders, enables thinkingBudget 0, and never repeats the same reply across turns", async () => {
+    await contactsService.saveContact("Ananya", "919111222444", "friend");
+    await contactPersonaService.setPersona(
+      "Ananya",
+      "Isse hamesha full respect se 'ji' bol kar pyaar aur tameez se baat karna",
+      { toneLabel: "Respectful Ji" }
+    );
+
+    // @lid JID without raw 10-digit phone should still resolve via displayName
+    const lidMatch = await contactPersonaService.getPersonaForSender("555888999111222@lid", "Ananya");
+    expect(lidMatch).not.toBeNull();
+    expect(lidMatch?.personaInstruction).toContain("full respect se 'ji'");
+
+    // Case 1: LLM retries if same reply repeats
+    let callCount = 0;
+    const seenConfigs: any[] = [];
+    const repeatThenVaryClient: any = {
+      models: {
+        generateContent: vi.fn().mockImplementation(async ({ config }: any) => {
+          seenConfigs.push(config);
+          callCount += 1;
+          if (callCount <= 2) {
+            return { text: "Ji Ananya ji, bataiye kaise hain aap? 😊" };
+          }
+          return { text: "Bilkul ji, main aapki baat dhyan se sun raha hoon — aage bataiye! 🙏" };
+        }),
+      },
+    };
+    vi.spyOn(geminiKeyPoolService, "getTierCandidateClients").mockReturnValue([
+      { client: repeatThenVaryClient, apiKey: "AIzaSyPersonaRepeatTestKey123", keyIndex: 0 },
+    ]);
+
+    const t1 = await whatsappTieredRouterAgent.processIncomingMessage(
+      "Hi",
+      "919111222444",
+      "Ananya",
+      "919111222444@s.whatsapp.net",
+      false,
+      {}
+    );
+    const t2 = await whatsappTieredRouterAgent.processIncomingMessage(
+      "Kya kar rahe ho",
+      "919111222444",
+      "Ananya",
+      "919111222444@s.whatsapp.net",
+      false,
+      {}
+    );
+    expect(t1.replyText).not.toBe(t2.replyText);
+    expect(seenConfigs[0]?.thinkingConfig).toEqual({ thinkingBudget: 0 });
+
+    // Case 2: If Gemini keys fail completely on unknown number with respectful persona, fallbacks vary & respect 'ji'
+    await contactPersonaService.setPersona(
+      "917222333444",
+      "Inse hamesha respect se ji bolkar baat karna"
+    );
+    vi.spyOn(geminiKeyPoolService, "getTierCandidateClients").mockReturnValue([
+      {
+        client: { models: { generateContent: vi.fn().mockRejectedValue(new Error("offline")) } } as any,
+        apiKey: "AIzaSyOfflineFallbackTestKey123",
+        keyIndex: 0,
+      },
+    ]);
+
+    const fb1 = await whatsappTieredRouterAgent.processIncomingMessage(
+      "Hello",
+      "917222333444",
+      "UnknownUser",
+      "917222333444@s.whatsapp.net",
+      false,
+      {}
+    );
+    const fb2 = await whatsappTieredRouterAgent.processIncomingMessage(
+      "Suno",
+      "917222333444",
+      "UnknownUser",
+      "917222333444@s.whatsapp.net",
+      false,
+      {}
+    );
+    expect(fb1.replyText).not.toBe(fb2.replyText);
+    expect(fb1.replyText.toLowerCase()).toContain("ji");
   });
 });

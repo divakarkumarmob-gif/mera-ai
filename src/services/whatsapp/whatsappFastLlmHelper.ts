@@ -3,6 +3,9 @@ import { geminiKeyPoolService, getMessengerGeminiClient } from "../geminiKeyPool
 
 export interface FastLlmOptions {
   prompt: string;
+  systemInstruction?: string;
+  history?: Array<{ role: "user" | "model"; text: string }>;
+  safetySettings?: any;
   models: readonly string[];
   tier?: "live" | "messenger" | "intent" | "fallback";
   timeoutMs?: number;
@@ -49,42 +52,59 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 export async function generateFastWhatsAppReply(options: FastLlmOptions): Promise<string | null> {
   const {
     prompt,
+    systemInstruction,
+    history,
+    safetySettings,
     models,
     tier = "messenger",
-    timeoutMs = 5000,
-    maxOutputTokens = 200,
-    temperature = 0.7,
+    timeoutMs = 8000,
+    maxOutputTokens = 220,
+    temperature = 0.82,
     taskLabel = "WhatsAppFastReply",
   } = options;
 
   let candidates: Array<{ client: GoogleGenAI; apiKey: string; keyIndex: number }> = [];
   try {
-    candidates = geminiKeyPoolService.getTierCandidateClients(tier);
+    candidates = geminiKeyPoolService
+      .getTierCandidateClients(tier)
+      .filter((c) => Boolean(c.apiKey && c.apiKey.length > 10));
   } catch {
     candidates = [];
   }
 
   if (candidates.length === 0) {
     try {
-      candidates = [{ client: getMessengerGeminiClient(), apiKey: "", keyIndex: -1 }];
+      const client = getMessengerGeminiClient();
+      candidates = [{ client, apiKey: "", keyIndex: -1 }];
     } catch {
       return null;
     }
   }
 
+  const contents = [
+    ...(history || []).slice(-12).map((h) => ({
+      role: h.role === "user" ? "user" : "model",
+      parts: [{ text: h.text }],
+    })),
+    { role: "user", parts: [{ text: prompt }] },
+  ];
+
   for (const model of models) {
-    // Try up to 3 candidate keys per model before moving to the next model
-    const maxKeysForModel = Math.min(3, candidates.length);
+    // Try candidate keys for this model before moving to the next model
+    const maxKeysForModel = Math.min(4, candidates.length);
     for (let kIdx = 0; kIdx < maxKeysForModel; kIdx++) {
       const candidate = candidates[kIdx];
       try {
         const response = await withTimeout(
           candidate.client.models.generateContent({
             model,
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            contents,
             config: {
+              ...(systemInstruction ? { systemInstruction } : {}),
+              ...(safetySettings ? { safetySettings } : {}),
               maxOutputTokens,
               temperature,
+              thinkingConfig: { thinkingBudget: 0 },
             },
           }),
           timeoutMs,
