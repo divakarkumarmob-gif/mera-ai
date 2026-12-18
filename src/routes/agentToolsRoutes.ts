@@ -1032,6 +1032,30 @@ export function createAgentToolsRouter(): Router {
     }
   });
 
+  router.get("/api/morning-brief", async (req, res) => {
+    try {
+      const { morningBriefService } = await import("../services/morningBriefService");
+      const city = req.query.city ? String(req.query.city) : undefined;
+      const brief = await morningBriefService.generateMorningBrief({ city });
+      res.json(brief);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "morning_brief_failed" });
+    }
+  });
+
+  router.post("/api/morning-brief/send", async (req, res) => {
+    try {
+      const { morningBriefService } = await import("../services/morningBriefService");
+      const { notifyBossOnWhatsAppAndTelegram } = await import("../services/crossChannelNotifyService");
+      const city = req.body?.city ? String(req.body.city) : undefined;
+      const brief = await morningBriefService.generateMorningBrief({ city });
+      const delivery = await notifyBossOnWhatsAppAndTelegram(brief.message);
+      res.json({ success: true, delivery, brief });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "morning_brief_send_failed" });
+    }
+  });
+
   router.get("/api/recipes/search", async (req, res) => {
     try {
       const { query, cuisine, diet, type, maxCalories, minProtein } = req.query;

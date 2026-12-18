@@ -950,6 +950,17 @@ export class SemanticIntentEngine {
         }
       },
       {
+        name: "get_morning_brief",
+        description: "Generate Friday's arranged Morning Brief (Time, Date, Day, Weather, Top 5 News, Education News, Today's & Next Festival, Motivation).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            city: { type: "STRING", description: "Optional city name (defaults to saved news location or Patna)" }
+          },
+          required: []
+        }
+      },
+      {
         name: "get_cricket_scores",
         description: "Get real-time live cricket scores, commentary, scorecards, upcoming match series, or IPL / World Cup updates. Use whenever asked 'cricket score', 'India match score', 'IPL score', 'live score batao'.",
         parameters: {
@@ -1499,6 +1510,14 @@ export class SemanticIntentEngine {
           args.subType
         );
         return { success: utilRes.success, utility: utilRes, message: utilRes.message };
+      }
+
+      if (toolName === "get_morning_brief") {
+        const { morningBriefService } = await import("./morningBriefService");
+        const brief = await morningBriefService.generateMorningBrief({
+          city: args.city ? String(args.city) : undefined,
+        });
+        return { success: brief.success, brief, message: brief.message };
       }
 
       if (toolName === "get_cricket_scores") {

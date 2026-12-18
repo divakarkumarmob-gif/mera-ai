@@ -25,7 +25,7 @@ export interface ScheduledTask {
   targetMinute: number; // 0 - 59
   timeString: string; // e.g. "06:00 AM", "06:10 AM", "05:00 PM"
   frequency: "daily" | "weekdays" | "weekends" | "once" | string; // e.g. "monday", "tuesday,thursday"
-  actionType: "weather_update" | "news_briefing" | "whatsapp_contact_message" | "custom_prompt";
+  actionType: "weather_update" | "news_briefing" | "morning_5am_brief" | "whatsapp_contact_message" | "custom_prompt";
   targetContactName?: string;
   targetPhone?: string;
   messageBody?: string;
@@ -76,9 +76,59 @@ class ScheduledAutomationService {
    */
   public start(): void {
     if (this.intervalHandle) return;
+    this.ensureDefaultMorning5AmBrief().catch((e) =>
+      console.warn("[ScheduledAutomationService] 5 AM brief auto-seed warning:", e?.message || e)
+    );
     this.intervalHandle = setInterval(() => this.checkDueAutomations(), 30 * 1000);
     this.checkDueAutomations();
     console.log("[ScheduledAutomationService] Background runner active (polling every 30s).");
+  }
+
+  /**
+   * Ensures the default daily 05:00 AM IST Morning Brief exists unless explicitly cancelled by Boss.
+   */
+  public async ensureDefaultMorning5AmBrief(): Promise<ScheduledTask | null> {
+    await this.ensureInitialized();
+    const existingActive = Array.from(this.inMemoryTasks.values()).find(
+      (t) => t.status === "active" && t.actionType === "morning_5am_brief"
+    );
+    if (existingActive) return existingActive;
+
+    const defaultId = "default_morning_5am_brief";
+    try {
+      const docSnap = await automationsCol().doc(defaultId).get();
+      if (docSnap.exists) {
+        const data = docSnap.data() as ScheduledTask;
+        if (data?.status === "cancelled") {
+          return null;
+        }
+        if (data?.status === "active") {
+          this.inMemoryTasks.set(defaultId, { ...data, id: defaultId });
+          return this.inMemoryTasks.get(defaultId)!;
+        }
+      }
+    } catch {
+      // Proceed to create in-memory / DB if doc lookup unavailable
+    }
+
+    const nowMs = Date.now();
+    const task: ScheduledTask = {
+      id: defaultId,
+      type: "recurring_cron",
+      title: "5:00 AM Daily Morning Brief (Time, Date, Weather, News, Education, Festivals, Motivation)",
+      targetHour: 5,
+      targetMinute: 0,
+      timeString: "5:00 AM",
+      frequency: "daily",
+      actionType: "morning_5am_brief",
+      status: "active",
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    };
+    this.inMemoryTasks.set(defaultId, task);
+    await automationsCol().doc(defaultId).set(task).catch(() => {});
+    console.log("[ScheduledAutomationService] ☀️ Auto-scheduled daily 05:00 AM IST Morning Brief.");
+    return task;
   }
 
   public stop(): void {
@@ -156,7 +206,7 @@ class ScheduledAutomationService {
     title: string;
     timeString: string;
     frequency?: string; // "daily", "weekdays", "weekends", "monday", etc.
-    actionType: "weather_update" | "news_briefing" | "custom_prompt";
+    actionType: "weather_update" | "news_briefing" | "morning_5am_brief" | "custom_prompt";
     city?: string;
     messageBody?: string;
   }): Promise<{ success: boolean; message: string; task?: ScheduledTask }> {
@@ -403,6 +453,13 @@ class ScheduledAutomationService {
         if (ownerPhone) {
           await sendWhatsAppUnified(ownerPhone, newsText);
         }
+      } else if (task.actionType === "morning_5am_brief") {
+        const { morningBriefService } = await import("./morningBriefService");
+        const { notifyBossOnWhatsAppAndTelegram } = await import("./crossChannelNotifyService");
+        const brief = await morningBriefService.generateMorningBrief({
+          city: task.city && task.city !== "Patna" ? task.city : undefined,
+        });
+        await notifyBossOnWhatsAppAndTelegram(brief.message);
       } else if (task.actionType === "custom_prompt") {
         // Dynamic custom message, check-in greeting (e.g. "Kahan ho boss?", custom weather combo, etc.)
         let dispatchText = task.messageBody || "Boss, aapka daily scheduled check-in time ho gaya hai! Kahan ho Boss? 😊⚡";

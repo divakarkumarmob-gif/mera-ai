@@ -445,12 +445,14 @@ class PublicAppUtilitiesService {
     const clean = htmlToCleanText(html);
     const ldList = extractJsonLdList(html);
     const webPage = ldList.find((x) => x?.["@type"] === "WebPage") || {};
-    const samvatSnippet = clean.match(/(\d+,\s*[\p{L}\p{M}\s]+पक्ष[\s\S]{0,180})/u)?.[1]?.trim();
+    const samvatSnippet = clean.match(/(\d+,\s*[\p{L}\p{M}\s]+पक्ष[^।]{0,120}?)(?=दैनिक उपवास|$)/u)?.[1]?.trim();
+    const vratRaw = clean.match(/दैनिक उपवास और त्यौहार\s*([^।]{3,150})/u)?.[1]?.trim();
     const title = webPage.name || `आज का पंचांग (${loc})`;
 
     const lines = [
       `🕉️ **${title}**`,
       samvatSnippet ? `• ${samvatSnippet}` : webPage.description ? `• ${webPage.description}` : null,
+      vratRaw ? `• **व्रत/त्यौहार:** ${vratRaw}` : null,
       `📍 ${loc} | 🏷️ Source: Public App`,
       `🔗 ${targetUrl}`,
     ].filter(Boolean);
@@ -463,7 +465,7 @@ class PublicAppUtilitiesService {
       url: targetUrl,
       sourceEngine: "public_app",
       sourceStamp: "Public App",
-      data: { summary: samvatSnippet || webPage.description },
+      data: { summary: samvatSnippet || webPage.description, festivalNote: vratRaw },
       message: lines.join("\n"),
     };
     this.resultCache.set(cacheKey, { value: result, cachedAt: Date.now() });

@@ -1226,6 +1226,17 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
         },
       },
       {
+        name: "get_morning_brief",
+        description: "Generate the arranged Morning Brief (Time, Date, Day, Weather, Top 5 News, Education News, Today's & Next Festival, Motivation). Call when Boss asks for morning brief, today's & next festival, or 5 AM digest.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            city: { type: "STRING", description: "Optional city name (defaults to saved news location or Patna)" },
+          },
+          required: [],
+        },
+      },
+      {
         name: "get_cricket_scores",
         description: "Get real-time live cricket match scores, commentary, scorecards, upcoming series, or IPL / World Cup match status. Use whenever Boss asks 'cricket score kya hai', 'India match ka score', 'IPL score', 'aaj kiska match hai', 'live score batao'.",
         parameters: {
@@ -2957,6 +2968,12 @@ This format MUST be used:
             args.subType
           );
           return utilRes;
+        }
+        if (toolName === "get_morning_brief") {
+          const { morningBriefService } = await import("../morningBriefService");
+          return morningBriefService.generateMorningBrief({
+            city: args.city ? String(args.city) : undefined,
+          });
         }
         if (toolName === "get_cricket_scores") {
           const { humanBrowserService } = await import("../humanBrowserService");

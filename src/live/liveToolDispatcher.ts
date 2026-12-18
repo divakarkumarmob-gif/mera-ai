@@ -3014,6 +3014,13 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                   } catch (e: any) {
                     result = { success: false, message: `Public App utility lookup fail hui: ${e?.message || e}` };
                   }
+                } else if (call.name === "get_morning_brief") {
+                  const { city } = call.args || {};
+                  try {
+                    result = await publicApisService.getMorningBrief(city ? String(city) : undefined);
+                  } catch (e: any) {
+                    result = { success: false, message: `Morning brief fetch fail hui: ${e?.message || e}` };
+                  }
                 } else if (call.name === "get_emergency_helplines") {
                   const { serviceType } = call.args || {};
                   try {

@@ -124,6 +124,17 @@ const INTENT_FUNCTION_DECLARATIONS = [
     }
   },
   {
+    name: "get_morning_brief",
+    description: "Generate Friday's arranged Morning Brief (Time, Date, Day, Weather, Top 5 News, Education News, Today's & Next Festival, Motivation). Examples: 'morning brief bhejo', 'subah 5 baje wala brief dikhao', 'aaj ka festival aur next festival batao'.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        city: { type: Type.STRING, description: "Optional city name for weather & local news" }
+      },
+      required: []
+    }
+  },
+  {
     name: "set_reminder",
     description: "Set a reminder/alarm. Examples: 'remind me at 5pm', 'subah 6 baje uthana', '10 minute baad yaad dilana', 'alarm laga do'.",
     parameters: {
@@ -862,6 +873,22 @@ Be decisive. One function call per classification.`;
           subType,
         },
         reasoning: "Fallback offline regex match for Public App daily utility intent",
+        originalText: userText,
+      };
+    }
+
+    // 5c. Arranged 5 AM Morning Brief Intent (Time/Date/Weather/Top 5/Education/Festival/Motivation)
+    if (
+      /\b(?:morning\s*brief|5\s*bje\s*wala|5\s*baje\s*wala|5\s*am\s*brief|daily\s*brief|festival\s*(?:aur|and)\s*next\s*festival|next\s*festival)\b/i.test(
+        clean
+      )
+    ) {
+      const cityMatch = clean.match(/\b(?:in|for|of|ka|ki)\s+([a-zA-Z]{3,20})\b/i);
+      return {
+        action: "get_morning_brief",
+        confidence: 0.88,
+        parameters: { city: cityMatch?.[1] },
+        reasoning: "Fallback offline regex match for arranged 5 AM morning brief",
         originalText: userText,
       };
     }

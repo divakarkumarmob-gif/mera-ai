@@ -1007,6 +1007,12 @@ class PublicApisService {
     return publicAppUtilitiesService.queryUtility(utilityType, locationOrQuery, subType);
   }
 
+  // 27c. Complete 5:00 AM Morning Brief (Time, Date, Day, Weather, Top 5 News, Education News, Festivals, Motivation)
+  public async getMorningBrief(city?: string): Promise<any> {
+    const { morningBriefService } = await import("./morningBriefService");
+    return morningBriefService.generateMorningBrief({ city });
+  }
+
   // 28. Cricket scores — Real-time Live Scores & Matches
   // Multi-tier: ESPN Cricinfo Live RSS (no key needed), CricAPI (if key configured), and Cricbuzz.
   public async getCricketScores(teamOrQuery?: string): Promise<any> {

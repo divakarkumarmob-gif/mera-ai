@@ -3793,6 +3793,15 @@ class WhatsAppBotService {
           return { handled: true, replyText };
         }
 
+        case "get_morning_brief": {
+          const { morningBriefService } = await import("./morningBriefService");
+          const brief = await morningBriefService.generateMorningBrief({
+            city: parameters.city ? String(parameters.city) : undefined,
+          });
+          await this.sendHumanLikeMessage(replyJid, brief.message, rawText, messageKey);
+          return { handled: true, replyText: brief.message };
+        }
+
         case "set_reminder": {
           const { toolsEngine } = await import("./toolsEngine");
           const rem = await toolsEngine.addReminder(parameters.title, parameters.timeString, 0, "whatsapp");

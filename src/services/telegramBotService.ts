@@ -1013,6 +1013,7 @@ class TelegramBotService {
       get_weather: "🌤️ Mausam check kar rahi hoon",
       get_news: "📰 Taaza khabar dekh rahi hoon",
       get_public_app_utility: "⚡ Public App utility check kar rahi hoon",
+      get_morning_brief: "☀️ Morning Brief taiyar kar rahi hoon",
       get_cricket_scores: "🏏 Live score check kar rahi hoon",
       search_memory: "🧠 Purani memory dekh rahi hoon",
       get_upcoming_meetings: "📅 Meetings check kar rahi hoon",
@@ -4918,6 +4919,15 @@ INSTRUCTIONS:
           const replyText = utilRes.message || "Utility update fetch nahi ho paya.";
           await this.sendMessage(chatId, replyText);
           return { handled: true, replyText };
+        }
+
+        case "get_morning_brief": {
+          const { morningBriefService } = await import("./morningBriefService");
+          const brief = await morningBriefService.generateMorningBrief({
+            city: parameters.city ? String(parameters.city) : undefined,
+          });
+          await this.sendMessage(chatId, brief.message);
+          return { handled: true, replyText: brief.message };
         }
 
         case "set_reminder": {

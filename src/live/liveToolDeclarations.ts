@@ -4438,6 +4438,20 @@ const rawFunctionDeclarations: any[] = [
       },
       "required": ["utilityType"]
     }
+  },
+  {
+    "name": "get_morning_brief",
+    "description": "Generate Friday's arranged Morning Brief containing IST Time, Date, Day of week, Weather, Top 5 News (with source stamps), Education/Exam News, Today's & Next Upcoming Festival, and Daily Motivation.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "city": {
+          "type": "STRING",
+          "description": "Optional city override for weather & local news (defaults to Boss's saved news location or Patna)"
+        }
+      },
+      "required": []
+    }
   }
 ];
 
