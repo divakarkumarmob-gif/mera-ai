@@ -3781,6 +3781,18 @@ class WhatsAppBotService {
           return { handled: true, replyText };
         }
 
+        case "get_public_app_utility": {
+          const { publicAppUtilitiesService } = await import("./publicAppUtilitiesService");
+          const utilRes = await publicAppUtilitiesService.queryUtility(
+            parameters.utilityType || "fuel",
+            parameters.locationOrQuery,
+            parameters.subType
+          );
+          const replyText = utilRes.message || "Utility update fetch nahi ho paya.";
+          await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
+          return { handled: true, replyText };
+        }
+
         case "set_reminder": {
           const { toolsEngine } = await import("./toolsEngine");
           const rem = await toolsEngine.addReminder(parameters.title, parameters.timeString, 0, "whatsapp");

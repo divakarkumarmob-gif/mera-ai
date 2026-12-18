@@ -1019,6 +1019,19 @@ export function createAgentToolsRouter(): Router {
     }
   });
 
+  router.get("/api/public-app/utility", async (req, res) => {
+    try {
+      const { publicAppUtilitiesService } = await import("../services/publicAppUtilitiesService");
+      const utilityType = String(req.query.type || "fuel");
+      const locationOrQuery = req.query.location ? String(req.query.location) : undefined;
+      const subType = req.query.subType ? String(req.query.subType) : undefined;
+      const data = await publicAppUtilitiesService.queryUtility(utilityType, locationOrQuery, subType);
+      res.json(data);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "public_app_utility_failed" });
+    }
+  });
+
   router.get("/api/recipes/search", async (req, res) => {
     try {
       const { query, cuisine, diet, type, maxCalories, minProtein } = req.query;

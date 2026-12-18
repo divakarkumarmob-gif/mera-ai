@@ -1012,6 +1012,7 @@ class TelegramBotService {
     const labelMap: Record<string, string> = {
       get_weather: "🌤️ Mausam check kar rahi hoon",
       get_news: "📰 Taaza khabar dekh rahi hoon",
+      get_public_app_utility: "⚡ Public App utility check kar rahi hoon",
       get_cricket_scores: "🏏 Live score check kar rahi hoon",
       search_memory: "🧠 Purani memory dekh rahi hoon",
       get_upcoming_meetings: "📅 Meetings check kar rahi hoon",
@@ -4904,6 +4905,18 @@ INSTRUCTIONS:
             }
           }
 
+          return { handled: true, replyText };
+        }
+
+        case "get_public_app_utility": {
+          const { publicAppUtilitiesService } = await import("./publicAppUtilitiesService");
+          const utilRes = await publicAppUtilitiesService.queryUtility(
+            parameters.utilityType || "fuel",
+            parameters.locationOrQuery,
+            parameters.subType
+          );
+          const replyText = utilRes.message || "Utility update fetch nahi ho paya.";
+          await this.sendMessage(chatId, replyText);
           return { handled: true, replyText };
         }
 

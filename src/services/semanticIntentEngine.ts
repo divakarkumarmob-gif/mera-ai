@@ -937,6 +937,19 @@ export class SemanticIntentEngine {
         }
       },
       {
+        name: "get_public_app_utility",
+        description: "Get live Public App district utilities with Source Stamp: Petrol/Diesel/CNG/LPG rates, Gold/Silver rates, Mandi commodity prices, Panchang, Hindi Rashifal, Electricity outage updates, District Jobs, or Govt Schemes.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            utilityType: { type: "STRING", description: "'fuel', 'gold_silver', 'mandi', 'panchang', 'rashifal', 'electricity', 'jobs', 'schemes'" },
+            locationOrQuery: { type: "STRING", description: "District/city/state (e.g. 'Patna', 'Bihar') or zodiac sign for rashifal" },
+            subType: { type: "STRING", description: "Optional subtype: 'petrol'/'diesel', 'gold'/'silver', or mandi item name" }
+          },
+          required: ["utilityType"]
+        }
+      },
+      {
         name: "get_cricket_scores",
         description: "Get real-time live cricket scores, commentary, scorecards, upcoming match series, or IPL / World Cup updates. Use whenever asked 'cricket score', 'India match score', 'IPL score', 'live score batao'.",
         parameters: {
@@ -1476,6 +1489,16 @@ export class SemanticIntentEngine {
           channel: ctx.channel || "chat",
         });
         return { success: news.success, news, message: news.message };
+      }
+
+      if (toolName === "get_public_app_utility") {
+        const { publicAppUtilitiesService } = await import("./publicAppUtilitiesService");
+        const utilRes = await publicAppUtilitiesService.queryUtility(
+          args.utilityType || "fuel",
+          args.locationOrQuery,
+          args.subType
+        );
+        return { success: utilRes.success, utility: utilRes, message: utilRes.message };
       }
 
       if (toolName === "get_cricket_scores") {

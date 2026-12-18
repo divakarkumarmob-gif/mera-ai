@@ -1213,6 +1213,19 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
         },
       },
       {
+        name: "get_public_app_utility",
+        description: "Get live Public App district utilities with Source Stamp: Petrol/Diesel/CNG/LPG rates, Gold/Silver rates, Mandi commodity prices, Panchang, Hindi Rashifal, Electricity power cut updates, District Jobs, or Govt Schemes.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            utilityType: { type: "STRING", description: "'fuel', 'gold_silver', 'mandi', 'panchang', 'rashifal', 'electricity', 'jobs', 'schemes'" },
+            locationOrQuery: { type: "STRING", description: "District/city/state (e.g. 'Patna', 'Bihar'), or zodiac sign for rashifal (e.g. 'mesh', 'aries')" },
+            subType: { type: "STRING", description: "Optional subtype: 'petrol'/'diesel', 'gold'/'silver', or mandi item name" },
+          },
+          required: ["utilityType"],
+        },
+      },
+      {
         name: "get_cricket_scores",
         description: "Get real-time live cricket match scores, commentary, scorecards, upcoming series, or IPL / World Cup match status. Use whenever Boss asks 'cricket score kya hai', 'India match ka score', 'IPL score', 'aaj kiska match hai', 'live score batao'.",
         parameters: {
@@ -2935,6 +2948,15 @@ This format MUST be used:
             message: res.message,
             articles: res.articles?.slice(0, count),
           };
+        }
+        if (toolName === "get_public_app_utility") {
+          const { publicAppUtilitiesService } = await import("../publicAppUtilitiesService");
+          const utilRes = await publicAppUtilitiesService.queryUtility(
+            args.utilityType || "fuel",
+            args.locationOrQuery,
+            args.subType
+          );
+          return utilRes;
         }
         if (toolName === "get_cricket_scores") {
           const { humanBrowserService } = await import("../humanBrowserService");

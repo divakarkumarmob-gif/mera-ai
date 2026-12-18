@@ -4416,6 +4416,28 @@ const rawFunctionDeclarations: any[] = [
       },
       "required": []
     }
+  },
+  {
+    "name": "get_public_app_utility",
+    "description": "Get live hyperlocal daily utilities from Public App with Source Stamp: district Petrol/Diesel/CNG/LPG rates, Gold/Silver rates, Mandi commodity prices, Daily Panchang, Hindi Rashifal, Electricity outage updates, District Jobs, or Government Schemes.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "utilityType": {
+          "type": "STRING",
+          "description": "Type of utility: 'fuel', 'gold_silver', 'mandi', 'panchang', 'rashifal', 'electricity', 'jobs', 'schemes'"
+        },
+        "locationOrQuery": {
+          "type": "STRING",
+          "description": "District/city/state (e.g. 'Patna', 'Bihar', 'Araria'), or Zodiac sign for rashifal (e.g. 'mesh', 'aries', 'singh')"
+        },
+        "subType": {
+          "type": "STRING",
+          "description": "Optional subtype: 'petrol'/'diesel'/'cng'/'lpg', 'gold'/'silver', or mandi item name (e.g. 'potato', 'onion', 'tomato')"
+        }
+      },
+      "required": ["utilityType"]
+    }
   }
 ];
 

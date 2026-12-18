@@ -3003,6 +3003,17 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                   } catch (e: any) {
                     result = { success: false, message: `Commodity rates lookup fail hui: ${e?.message || e}` };
                   }
+                } else if (call.name === "get_public_app_utility") {
+                  const { utilityType, locationOrQuery, subType } = call.args || {};
+                  try {
+                    result = await publicApisService.getPublicAppUtility(
+                      String(utilityType || "fuel"),
+                      locationOrQuery ? String(locationOrQuery) : undefined,
+                      subType ? String(subType) : undefined
+                    );
+                  } catch (e: any) {
+                    result = { success: false, message: `Public App utility lookup fail hui: ${e?.message || e}` };
+                  }
                 } else if (call.name === "get_emergency_helplines") {
                   const { serviceType } = call.args || {};
                   try {

@@ -111,6 +111,19 @@ const INTENT_FUNCTION_DECLARATIONS = [
     }
   },
   {
+    name: "get_public_app_utility",
+    description: "Get district-wise Petrol/Diesel/CNG/LPG prices, Gold/Silver rates, Mandi commodity bhav, Daily Panchang, Hindi Rashifal, Electricity power cut updates, District Jobs, or Govt Schemes from Public App.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        utilityType: { type: Type.STRING, description: "'fuel', 'gold_silver', 'mandi', 'panchang', 'rashifal', 'electricity', 'jobs', 'schemes'" },
+        locationOrQuery: { type: Type.STRING, description: "City/district/state (e.g. 'Patna', 'Bihar'), or zodiac sign for rashifal (e.g. 'mesh', 'aries')" },
+        subType: { type: Type.STRING, description: "Optional subtype: 'petrol'/'diesel', 'gold'/'silver', or mandi item name" }
+      },
+      required: ["utilityType"]
+    }
+  },
+  {
     name: "set_reminder",
     description: "Set a reminder/alarm. Examples: 'remind me at 5pm', 'subah 6 baje uthana', '10 minute baad yaad dilana', 'alarm laga do'.",
     parameters: {
@@ -808,6 +821,48 @@ Be decisive. One function call per classification.`;
         parameters: { topic, count: 5 },
         reasoning: "Fallback offline regex match for news intent",
         originalText: userText
+      };
+    }
+
+    // 5b. Public App Daily Utilities (Panchang, Rashifal, Fuel/Gold/Mandi Rates, Electricity Cut, District Jobs)
+    if (
+      /\b(?:panchang|tithi|muhurat|rashifal|horoscope|petrol|diesel|cng|gold\s*rate|silver\s*rate|sona|chandi|mandi|bijli\s*cut|power\s*cut|electricity\s*update)\b/i.test(
+        clean
+      ) &&
+      !/\b(?:expense|kharcha|spent|paid|note\s*karo|log\s*karo)\b/i.test(clean)
+    ) {
+      let utilityType = "fuel";
+      let subType: string | undefined;
+      if (/\b(?:panchang|tithi|muhurat)\b/i.test(clean)) utilityType = "panchang";
+      else if (/\b(?:rashifal|horoscope)\b/i.test(clean)) utilityType = "rashifal";
+      else if (/\b(?:gold|sona|silver|chandi)\b/i.test(clean)) {
+        utilityType = "gold_silver";
+        subType = /\b(silver|chandi)\b/i.test(clean) ? "silver" : "gold";
+      } else if (/\b(?:mandi)\b/i.test(clean)) utilityType = "mandi";
+      else if (/\b(?:bijli\s*cut|power\s*cut|electricity\s*update)\b/i.test(clean)) utilityType = "electricity";
+      else {
+        utilityType = "fuel";
+        subType = /\bdiesel\b/i.test(clean) ? "diesel" : /\bcng\b/i.test(clean) ? "cng" : "petrol";
+      }
+
+      const stripped = clean
+        .replace(
+          /\b(aaj\s*ka|aaj\s*ki|today|rate|price|bhav|kya\s*hai|batao|dikhao|check|karo|in|me|ka|ki|ke|panchang|tithi|muhurat|rashifal|horoscope|petrol|diesel|cng|gold|silver|sona|chandi|mandi|bijli|cut|power|electricity|update|updates|public\s*app)\b/gi,
+          " "
+        )
+        .replace(/\s+/g, " ")
+        .trim();
+
+      return {
+        action: "get_public_app_utility",
+        confidence: 0.85,
+        parameters: {
+          utilityType,
+          locationOrQuery: stripped || undefined,
+          subType,
+        },
+        reasoning: "Fallback offline regex match for Public App daily utility intent",
+        originalText: userText,
       };
     }
 

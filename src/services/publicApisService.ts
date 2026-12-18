@@ -997,6 +997,16 @@ class PublicApisService {
     };
   }
 
+  // 27b. Public App Daily Utilities (Fuel, Gold/Silver, Mandi, Panchang, Rashifal, Electricity, Jobs, Schemes)
+  public async getPublicAppUtility(
+    utilityType: string,
+    locationOrQuery?: string,
+    subType?: string
+  ): Promise<any> {
+    const { publicAppUtilitiesService } = await import("./publicAppUtilitiesService");
+    return publicAppUtilitiesService.queryUtility(utilityType, locationOrQuery, subType);
+  }
+
   // 28. Cricket scores — Real-time Live Scores & Matches
   // Multi-tier: ESPN Cricinfo Live RSS (no key needed), CricAPI (if key configured), and Cricbuzz.
   public async getCricketScores(teamOrQuery?: string): Promise<any> {
@@ -4242,34 +4252,49 @@ class PublicApisService {
     const clean = String(commodity || "").toLowerCase();
     const cityLower = String(city || "patna").toLowerCase();
 
-    // ── Gold & Silver: scrape goodreturns.in (real-time, updated every 10 min) ──
+    // ── Gold & Silver: try Public App district rate first, fallback to goodreturns.in ──
     let goldData: any = null;
     if (!clean || /gold|silver|sona|chandi|metal|bullion/i.test(clean)) {
       try {
-        const grRes = await fetch("https://www.goodreturns.in/gold-rates-in-india.html", {
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "text/html",
-          },
-        });
-        if (grRes.ok) {
-          const html = await grRes.text();
-          // Extract 24K gold price
-          const g24m = html.match(/22\s*Carat\s*Gold.*?₹\s*([0-9,]+)/i) ||
-                       html.match(/gold.*?24.*?₹\s*([0-9,]+)/i) ||
-                       html.match(/₹\s*([0-9,]{5,7})\s*\/?\s*10\s*gram/i);
-          const g22m = html.match(/22\s*carat.*?₹\s*([0-9,]+)/i);
-          const silvM = html.match(/silver.*?₹\s*([0-9,]+)/i);
-          if (g24m || g22m) {
-            goldData = {
-              gold24k: g24m ? `₹${g24m[1]} per 10 grams (24K, Live)` : null,
-              gold22k: g22m ? `₹${g22m[1]} per 10 grams (22K, Live)` : null,
-              silver: silvM ? `₹${silvM[1]} per kg (Live)` : null,
-              source: "goodreturns.in (live)",
-            };
-          }
+        const { publicAppUtilitiesService } = await import("./publicAppUtilitiesService");
+        const paGold = await publicAppUtilitiesService.getGoldSilverRates(city, /silver|chandi/i.test(clean) ? "silver" : "gold");
+        if (paGold.success && paGold.data?.price) {
+          goldData = {
+            gold24k: /silver|chandi/i.test(clean) ? null : `${paGold.data.price} (${paGold.location}, Public App)`,
+            silver: /silver|chandi/i.test(clean) ? `${paGold.data.price} (${paGold.location}, Public App)` : null,
+            source: "Public App",
+            url: paGold.url,
+          };
         }
       } catch { /* fall through */ }
+
+      if (!goldData) {
+        try {
+          const grRes = await fetch("https://www.goodreturns.in/gold-rates-in-india.html", {
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+              "Accept": "text/html",
+            },
+          });
+          if (grRes.ok) {
+            const html = await grRes.text();
+            // Extract 24K gold price
+            const g24m = html.match(/22\s*Carat\s*Gold.*?₹\s*([0-9,]+)/i) ||
+                         html.match(/gold.*?24.*?₹\s*([0-9,]+)/i) ||
+                         html.match(/₹\s*([0-9,]{5,7})\s*\/?\s*10\s*gram/i);
+            const g22m = html.match(/22\s*carat.*?₹\s*([0-9,]+)/i);
+            const silvM = html.match(/silver.*?₹\s*([0-9,]+)/i);
+            if (g24m || g22m) {
+              goldData = {
+                gold24k: g24m ? `₹${g24m[1]} per 10 grams (24K, Live)` : null,
+                gold22k: g22m ? `₹${g22m[1]} per 10 grams (22K, Live)` : null,
+                silver: silvM ? `₹${silvM[1]} per kg (Live)` : null,
+                source: "goodreturns.in (live)",
+              };
+            }
+          }
+        } catch { /* fall through */ }
+      }
 
       // Fallback: iexcloud metals API (free tier) for XAU spot price in USD → convert
       if (!goldData) {
@@ -4293,11 +4318,27 @@ class PublicApisService {
       }
     }
 
-    // ── Petrol & Diesel: scrape goodreturns.in city-specific page ──
+    // ── Petrol & Diesel: try Public App district fuel rate first, fallback to goodreturns.in ──
     let fuelData: any = null;
-    if (!clean || /petrol|diesel|fuel|tel|gasoline/i.test(clean)) {
+    if (!clean || /petrol|diesel|cng|lpg|fuel|tel|gasoline/i.test(clean)) {
       try {
-        const citySlug = cityLower.includes("delhi") ? "delhi"
+        const { publicAppUtilitiesService } = await import("./publicAppUtilitiesService");
+        const fuelType = /diesel/i.test(clean) ? "diesel" : /cng/i.test(clean) ? "cng" : /lpg/i.test(clean) ? "lpg" : "petrol";
+        const paFuel = await publicAppUtilitiesService.getFuelRates(city, fuelType);
+        if (paFuel.success && paFuel.data?.price) {
+          fuelData = {
+            petrol: fuelType === "petrol" ? `${paFuel.data.price} (${paFuel.location}, Public App)` : null,
+            diesel: fuelType === "diesel" ? `${paFuel.data.price} (${paFuel.location}, Public App)` : null,
+            cng: fuelType === "cng" ? `${paFuel.data.price} (${paFuel.location}, Public App)` : null,
+            source: "Public App",
+            url: paFuel.url,
+          };
+        }
+      } catch { /* fall through */ }
+
+      if (!fuelData) {
+        try {
+          const citySlug = cityLower.includes("delhi") ? "delhi"
           : cityLower.includes("mumbai") ? "mumbai"
           : cityLower.includes("kolkata") ? "kolkata"
           : cityLower.includes("chennai") ? "chennai"
@@ -4325,6 +4366,7 @@ class PublicApisService {
           }
         }
       } catch { /* fall through */ }
+      }
     }
 
     // If scrapers blocked/offline, provide standard Indian market benchmark rates
