@@ -3754,9 +3754,30 @@ class WhatsAppBotService {
 
         case "get_news": {
           const { newsService } = await import("./newsService");
-          const newsRes = await newsService.getLatestNews(parameters.topic, undefined, "in", "en", parameters.count || 5);
+          const queryInput = rawText?.trim() || parameters.topic;
+          const newsRes = await newsService.getLatestNews(
+            queryInput,
+            undefined,
+            "in",
+            "en",
+            parameters.count || 5,
+            "auto",
+            { channel: "whatsapp" }
+          );
           const replyText = newsRes.message || "News fetch nahi ho payi.";
           await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
+
+          // Send video clips ONLY when Boss explicitly asks for video
+          if (newsRes.wantsVideo && Array.isArray(newsRes.articles)) {
+            const videoArticles = newsRes.articles.filter((a) => Boolean(a.videoUrl)).slice(0, 2);
+            for (const item of videoArticles) {
+              if (!item.videoUrl) continue;
+              const stamp = item.sourceStamp || item.source || "Public App";
+              const caption = `🎬 *${item.title}*\n${item.location ? `📍 ${item.location} | ` : ""}🏷️ Source: ${stamp}`;
+              await this.sendVideoMessage(replyJid, item.videoUrl, caption, messageKey).catch(() => {});
+            }
+          }
+
           return { handled: true, replyText };
         }
 

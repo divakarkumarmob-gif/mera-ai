@@ -924,13 +924,14 @@ export class SemanticIntentEngine {
       },
       {
         name: "get_news",
-        description: "Fetch the latest top news headlines or specific topic news (e.g. 'top 10 news', 'technology', 'sports', 'Bihar', 'national').",
+        description: "Fetch live news headlines or hyperlocal Public App news, and save/change/clear default news locations (e.g. 'Patna, Gaya aur Ranchi ki news do' saves default locations; 'saved location hata do' resets). Every item includes a source stamp.",
         parameters: {
           type: "OBJECT",
           properties: {
-            query: { type: "STRING", description: "Topic or keywords e.g. technology, India, sports, AI" },
+            query: { type: "STRING", description: "Topic, keywords, or multi-location query e.g. 'Patna, Gaya', 'Bihar', 'technology', 'sports'" },
             category: { type: "STRING", description: "Category e.g. top, national, sports, business, tech" },
-            count: { type: "NUMBER", description: "Number of news items to fetch (default: 10)" }
+            count: { type: "NUMBER", description: "Number of news items to fetch (default: 10)" },
+            engine: { type: "STRING", description: "Optional engine: 'auto', 'public_app', 'hybrid', 'google', 'newsdata', 'newsapi'" }
           },
           required: []
         }
@@ -1467,7 +1468,13 @@ export class SemanticIntentEngine {
       if (toolName === "get_news") {
         const { newsService } = await import("./newsService");
         const count = args.count ? Math.min(Math.max(Number(args.count), 1), 15) : 10;
-        const news = await newsService.getLatestNews(args.query, args.category, "in", "en", count);
+        const allowedEngines = ["auto", "newsdata", "newsapi", "google", "public_app", "hybrid"] as const;
+        const engine = (allowedEngines as readonly string[]).includes(String(args.engine || ""))
+          ? (String(args.engine) as (typeof allowedEngines)[number])
+          : "auto";
+        const news = await newsService.getLatestNews(args.query || args.topic, args.category, "in", "en", count, engine, {
+          channel: ctx.channel || "chat",
+        });
         return { success: news.success, news, message: news.message };
       }
 

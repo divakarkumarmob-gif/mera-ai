@@ -1199,13 +1199,15 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
       },
       {
         name: "get_news",
-        description: "Fetch the latest top news headlines or specific topic news (e.g. 'top 10 news', 'Bihar news', 'sports news', 'tech headlines').",
+        description: "Fetch live news headlines or hyperlocal Public App news, and save/change/clear default news locations (e.g. 'Patna, Gaya aur Ranchi ki news do' auto-saves default locations; 'sirf abhi Mumbai' is one-time; 'saved location hata do' resets; 'sports/tech news' uses Google News). Every item includes a source stamp.",
         parameters: {
           type: "OBJECT",
           properties: {
-            query: { type: "STRING", description: "Topic or keywords e.g. technology, India, Bihar, sports, AI" },
+            query: { type: "STRING", description: "Full location/topic query e.g. 'Patna, Gaya aur Ranchi', 'Bihar local', 'public app', 'saved location hata do', 'technology', 'sports'" },
             category: { type: "STRING", description: "News category e.g. top, national, sports, business, technology, entertainment" },
             count: { type: "NUMBER", description: "Number of news items to fetch (e.g. 5, 10, default: 10)" },
+            engine: { type: "STRING", description: "Optional engine: 'auto', 'public_app', 'hybrid', 'google', 'newsdata', 'newsapi'" },
+            includeVideo: { type: "BOOLEAN", description: "Set true ONLY if Boss explicitly asks to send news video clips" },
           },
           required: [],
         },
@@ -2907,8 +2909,32 @@ This format MUST be used:
         if (toolName === "get_news") {
           const { newsService } = await import("../newsService");
           const count = args.count ? Math.min(Math.max(Number(args.count), 1), 15) : 10;
-          const res = await newsService.getLatestNews(args.query, args.category, "in", "en", count);
-          return { success: res.success, message: res.message, articles: res.articles?.slice(0, count) };
+          const queryText = args.query || args.topic;
+          const allowedEngines = ["auto", "newsdata", "newsapi", "google", "public_app", "hybrid"] as const;
+          const engine = (allowedEngines as readonly string[]).includes(String(args.engine || ""))
+            ? (String(args.engine) as (typeof allowedEngines)[number])
+            : "auto";
+          const res = await newsService.getLatestNews(queryText, args.category, "in", "en", count, engine, {
+            channel: "whatsapp",
+          });
+
+          if ((args.includeVideo === true || res.wantsVideo) && sendVideoFn && replyJid && Array.isArray(res.articles)) {
+            const videoItems = res.articles.filter((a) => Boolean(a.videoUrl)).slice(0, 2);
+            for (const item of videoItems) {
+              if (!item.videoUrl) continue;
+              const stamp = item.sourceStamp || item.source || "Public App";
+              const caption = `🎬 *${item.title}*\n${item.location ? `📍 ${item.location} | ` : ""}🏷️ Source: ${stamp}`;
+              await sendVideoFn(replyJid, item.videoUrl, caption, messageKey).catch(() => {});
+            }
+          }
+
+          return {
+            success: res.success,
+            sourceEngine: res.sourceEngine,
+            savedLocations: res.savedLocations,
+            message: res.message,
+            articles: res.articles?.slice(0, count),
+          };
         }
         if (toolName === "get_cricket_scores") {
           const { humanBrowserService } = await import("../humanBrowserService");

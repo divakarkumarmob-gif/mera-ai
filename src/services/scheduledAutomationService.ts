@@ -374,13 +374,26 @@ class ScheduledAutomationService {
           await sendWhatsAppUnified(ownerPhone, weatherText);
         }
       } else if (task.actionType === "news_briefing") {
-        const newsRes = await newsService.getLatestNews("India top news breaking");
+        const { publicAppNewsService } = await import("./publicAppNewsService");
+        const prefs = await publicAppNewsService.getPreferences();
+        const hasSavedLocs = prefs.defaultLocations.length > 0;
+        const newsRes = hasSavedLocs
+          ? await newsService.getLatestNews("local and national dono", undefined, "in", "en", 10, "hybrid", {
+              channel: "scheduler",
+              skipAutoSave: true,
+            })
+          : await newsService.getLatestNews("India top news breaking", undefined, "in", "en", 10, "auto", {
+              channel: "scheduler",
+              skipAutoSave: true,
+            });
         const articles = (newsRes.articles || []).slice(0, 10);
-        let newsText = `📰 *Top 10 News Headlines* — _${task.timeString}_\n\n`;
+        const locLabel = hasSavedLocs ? ` (${prefs.defaultLocations.join(", ")})` : "";
+        let newsText = `📰 *Top 10 News Headlines${locLabel}* — _${task.timeString}_\n\n`;
         if (articles.length > 0) {
           articles.forEach((a: any, idx: number) => {
+            const stamp = a.sourceStamp || a.source || "Google News";
             newsText += `*${idx + 1}.* ${a.title || a.headline}\n`;
-            if (a.source) newsText += `   _${a.source}_\n`;
+            newsText += `   ${a.location ? `📍 ${a.location} | ` : ""}🏷️ _Source: ${stamp}_\n`;
           });
         } else {
           newsText += newsRes.message || "Daily news briefing.";

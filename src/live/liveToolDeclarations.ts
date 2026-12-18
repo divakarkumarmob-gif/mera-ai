@@ -1334,13 +1334,13 @@ const rawFunctionDeclarations: any[] = [
   },
   {
     "name": "get_news",
-    "description": "Get latest live news headlines, top 10 news, politics, local city news, international/world news, or viral/trending news. Filter with topic like 'top 10', 'politics', 'local', 'world', 'viral', 'sports', or a city name (e.g. 'Patna local', 'Delhi').",
+    "description": "Get latest live news headlines, hyperlocal Public App news, top 10 news, politics, or world/sports/tech news. Supports multi-location saving & changing (e.g. 'Patna, Gaya aur Ranchi ki news do' auto-saves default locations; 'saved location hata do' clears; 'sirf abhi Mumbai' fetches one-time). Every item includes a source stamp.",
     "parameters": {
       "type": "OBJECT",
       "properties": {
         "topic": {
           "type": "STRING",
-          "description": "Filter topic or category: 'top 10', 'politics', 'local', 'world', 'viral', 'business', 'tech', or specific city/topic"
+          "description": "Filter topic, category, or city/state locations (e.g. 'Patna, Gaya', 'Bihar local', 'public app', 'sports', 'tech', 'saved location dikhao', 'saved location hata do')"
         },
         "country": {
           "type": "STRING",
@@ -1349,6 +1349,10 @@ const rawFunctionDeclarations: any[] = [
         "count": {
           "type": "INTEGER",
           "description": "Number of news headlines to fetch (default 10)"
+        },
+        "engine": {
+          "type": "STRING",
+          "description": "Optional engine override: 'auto', 'public_app', 'hybrid', 'google', 'newsdata', 'newsapi'"
         }
       },
       "required": []

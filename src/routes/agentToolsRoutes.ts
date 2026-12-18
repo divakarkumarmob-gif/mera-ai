@@ -974,12 +974,48 @@ export function createAgentToolsRouter(): Router {
   router.get("/api/news/top", async (req, res) => {
     try {
       const country = String(req.query.country || "in");
+      const topic = req.query.topic ? String(req.query.topic) : undefined;
       const category = req.query.category ? String(req.query.category) : undefined;
       const count = req.query.count ? Number(req.query.count) : 10;
-      const data = await newsService.getLatestNews(undefined, category, country, "en", count);
+      const engineParam = req.query.engine ? String(req.query.engine) : "auto";
+      const allowedEngines = ["auto", "newsdata", "newsapi", "google", "public_app", "hybrid"] as const;
+      const engine = (allowedEngines as readonly string[]).includes(engineParam)
+        ? (engineParam as (typeof allowedEngines)[number])
+        : "auto";
+      const data = await newsService.getLatestNews(topic, category, country, "en", count, engine, { channel: "api" });
       res.json(data);
     } catch (e: any) {
       res.status(500).json({ success: false, error: e?.message || "news_fetch_failed" });
+    }
+  });
+
+  router.get("/api/news/preferences", async (_req, res) => {
+    try {
+      const { publicAppNewsService } = await import("../services/publicAppNewsService");
+      const prefs = await publicAppNewsService.getPreferences();
+      res.json({ success: true, ...prefs });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "news_prefs_fetch_failed" });
+    }
+  });
+
+  router.post("/api/news/preferences", async (req, res) => {
+    try {
+      const { publicAppNewsService } = await import("../services/publicAppNewsService");
+      const body = req.body || {};
+      const action = String(body.action || "set");
+      const locations = Array.isArray(body.locations)
+        ? body.locations.map((l: unknown) => String(l || "").trim()).filter(Boolean)
+        : [];
+      const updated =
+        action === "clear"
+          ? await publicAppNewsService.clearDefaultLocations("api")
+          : action === "add"
+            ? await publicAppNewsService.addDefaultLocations(locations, "api")
+            : await publicAppNewsService.setDefaultLocations(locations, "api");
+      res.json({ success: true, ...updated });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "news_prefs_update_failed" });
     }
   });
 

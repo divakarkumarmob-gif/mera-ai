@@ -4888,9 +4888,22 @@ INSTRUCTIONS:
         case "get_news": {
           const { newsService } = await import("./newsService");
           const count = parameters.count ? Math.min(Math.max(Number(parameters.count), 1), 15) : 10;
-          const newsRes = await newsService.getLatestNews(parameters.topic, undefined, "in", "en", count);
+          const newsRes = await newsService.getLatestNews(parameters.topic, undefined, "in", "en", count, "auto", {
+            channel: "telegram",
+          });
           const replyText = newsRes.message || "News fetch nahi ho payi.";
           await this.sendMessage(chatId, replyText);
+
+          if (newsRes.wantsVideo && Array.isArray(newsRes.articles)) {
+            const videoArticles = newsRes.articles.filter((a) => Boolean(a.videoUrl)).slice(0, 2);
+            for (const item of videoArticles) {
+              if (!item.videoUrl) continue;
+              const stamp = item.sourceStamp || item.source || "Public App";
+              const caption = `🎬 *${item.title}*\n${item.location ? `📍 ${item.location} | ` : ""}🏷️ Source: ${stamp}`;
+              await this.sendVideo(chatId, item.videoUrl, caption).catch(() => {});
+            }
+          }
+
           return { handled: true, replyText };
         }
 

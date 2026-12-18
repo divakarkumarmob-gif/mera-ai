@@ -100,11 +100,11 @@ const INTENT_FUNCTION_DECLARATIONS = [
   },
   {
     name: "get_news",
-    description: "Get latest news headlines. Examples: 'news batao', 'aaj ki khabar', 'top 10 news', 'local news', 'sports news'.",
+    description: "Get latest news headlines, hyperlocal Public App news, or save/change default news locations. Examples: 'news batao', 'aaj ki khabar', 'Patna, Gaya aur Ranchi ki news do', 'default news location Bihar set karo', 'saved news location hata do', 'sports news'.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        topic: { type: Type.STRING, description: "News category: top 10, politics, local, sports, business, tech, viral, or city name" },
+        topic: { type: Type.STRING, description: "News category, full location command, or city/state names (preserve full user phrasing when locations or video are mentioned)" },
         count: { type: Type.NUMBER, description: "Number of headlines (default: 10)" }
       },
       required: []
@@ -784,13 +784,24 @@ Be decisive. One function call per classification.`;
       };
     }
 
-    // 5. News Headlines Intent
-    if (/\b(?:news|khabar|headlines|samachar)\b/i.test(clean) && !/\b(?:google|search\s*karo|browse\s*web|web\s*search)\b/i.test(clean)) {
-      let topic = "top 10";
-      if (/sports|cricket/i.test(clean)) topic = "sports";
-      else if (/tech|technology/i.test(clean)) topic = "tech";
-      else if (/politics|rajniti/i.test(clean)) topic = "politics";
-      else if (/business|market/i.test(clean)) topic = "business";
+    // 5. News Headlines & Public App Location Intent
+    if (
+      (/\b(?:news|khabar|khabre|headlines|samachar|public\s*app)\b/i.test(clean) ||
+        (/\b(?:location|jagah)\b/i.test(clean) && /\b(?:news|khabar|samachar)\b/i.test(userText))) &&
+      !/\b(?:google|search\s*karo|browse\s*web|web\s*search)\b/i.test(clean)
+    ) {
+      let topic = userText.trim();
+      const hasLocationOrActionCue =
+        /\b(?:local|public\s*app|zila|jila|district|state|location|jagah|set|save|change|badal|add|jod|clear|reset|hata|show|saved|video|clip|patna|bihar|delhi|mumbai|up|lucknow|gaya|ranchi|bhagalpur|muzaffarpur|jaipur|bhopal|indore|kolkata|chennai|pune|hyderabad)\b/i.test(
+          clean
+        );
+      if (!hasLocationOrActionCue) {
+        if (/\b(sports|cricket)\b/i.test(clean)) topic = "sports";
+        else if (/\b(tech|technology)\b/i.test(clean)) topic = "tech";
+        else if (/\b(politics|rajniti|rajneeti)\b/i.test(clean)) topic = "politics";
+        else if (/\b(business|market)\b/i.test(clean)) topic = "business";
+        else topic = "top 10";
+      }
       return {
         action: "get_news",
         confidence: 0.85,

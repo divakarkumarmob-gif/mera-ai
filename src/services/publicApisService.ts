@@ -976,20 +976,23 @@ class PublicApisService {
   // instead of crashing.
   // ---------------------------------------------------------------------
 
-  // 27. News — Powered by NewsData.io + Google News Live Stream + NewsAPI.org
+  // 27. News — Powered by Public App (Hyperlocal) + Google News Live + NewsData.io + NewsAPI.org
   public async getNews(
     topic?: string,
     country = "in",
     count = 10,
-    engine: "auto" | "newsdata" | "newsapi" | "google" = "auto"
+    engine: "auto" | "newsdata" | "newsapi" | "google" | "public_app" | "hybrid" = "auto",
+    channel: string = "voice"
   ): Promise<any> {
-    const res = await newsService.getLatestNews(topic, undefined, country, "en", count, engine);
+    const res = await newsService.getLatestNews(topic, undefined, country, "en", count, engine, { channel });
     return {
       success: res.success,
       category: res.category || topic || "Top Headlines",
       count: res.articles?.length || 0,
       articles: res.articles || [],
       source: res.sourceEngine,
+      savedLocations: res.savedLocations,
+      wantsVideo: res.wantsVideo,
       message: res.message,
     };
   }

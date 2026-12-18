@@ -1,3 +1,7 @@
+import { publicAppNewsService, PublicAppStory } from "./publicAppNewsService";
+
+export type NewsEngineType = "newsdata_io" | "google_news_live" | "newsapi_org" | "public_app" | "hybrid";
+
 export interface NewsArticle {
   title: string;
   link: string;
@@ -7,6 +11,10 @@ export interface NewsArticle {
   description?: string;
   content?: string;
   imageUrl?: string;
+  videoUrl?: string;
+  location?: string;
+  sourceEngine?: NewsEngineType;
+  sourceStamp?: string;
   category?: string[];
   country?: string[];
   language?: string;
@@ -24,7 +32,9 @@ export interface NewsResult {
   category?: string;
   topic?: string;
   articles: NewsArticle[];
-  sourceEngine: "newsdata_io" | "google_news_live" | "newsapi_org";
+  sourceEngine: NewsEngineType;
+  savedLocations?: string[];
+  wantsVideo?: boolean;
   nextPage?: string;
   message: string;
 }
@@ -63,7 +73,62 @@ export class NewsService {
   }
 
   /**
-   * 1. Real-Time Latest Breaking News (Multi-Engine: Auto / News 1 (Google) / News 2 (NewsData.io) / News 3 (NewsAPI.org))
+   * Formats normalized news articles with explicit per-item source stamps.
+   */
+  private formatNewsMessage(
+    heading: string,
+    articles: NewsArticle[],
+    maxDisplay: number = 6,
+    bannerNote?: string
+  ): string {
+    let msg = bannerNote ? `${bannerNote}\n\n${heading}\n\n` : `${heading}\n\n`;
+    articles.slice(0, maxDisplay).forEach((a, idx) => {
+      const stamp = a.sourceStamp || this.buildSourceStamp(a.sourceEngine, a.source, a.location);
+      const metaParts = [
+        a.location ? `📍 ${a.location}` : null,
+        a.pubDate ? `⏱️ ${a.pubDate}` : null,
+        `🏷️ Source: ${stamp}`,
+      ].filter(Boolean);
+      msg += `${idx + 1}. **${a.title}**\n   ${metaParts.join(" | ")}\n`;
+      if (a.link) {
+        msg += `   🔗 ${a.link}\n`;
+      }
+    });
+    return msg.trim();
+  }
+
+  private buildSourceStamp(engine?: NewsEngineType, publisher?: string, location?: string): string {
+    if (engine === "public_app") {
+      return location ? `Public App (${location})` : "Public App";
+    }
+    if (engine === "newsdata_io") {
+      return publisher ? `NewsData.io • ${publisher}` : "NewsData.io";
+    }
+    if (engine === "newsapi_org") {
+      return publisher ? `NewsAPI.org • ${publisher}` : "NewsAPI.org";
+    }
+    return publisher && publisher !== "Google News" ? `Google News • ${publisher}` : "Google News";
+  }
+
+  private mapPublicStoryToArticle(s: PublicAppStory): NewsArticle {
+    return {
+      title: s.title,
+      link: s.link,
+      source: s.source,
+      pubDate: s.pubDate,
+      description: s.description,
+      imageUrl: s.imageUrl,
+      videoUrl: s.videoUrl,
+      location: s.location,
+      language: s.language,
+      sourceEngine: "public_app",
+      sourceStamp: s.sourceStamp || "Public App",
+      sentiment: "neutral",
+    };
+  }
+
+  /**
+   * 1. Real-Time Latest Breaking News (Multi-Engine: Auto / Public App / Google News / NewsData.io / NewsAPI.org)
    */
   public async getLatestNews(
     topicOrQuery?: string,
@@ -71,13 +136,17 @@ export class NewsService {
     country: string = "in",
     language: string = "en",
     count: number = 10,
-    engine: "auto" | "newsdata" | "newsapi" | "google" = "auto"
+    engine: "auto" | "newsdata" | "newsapi" | "google" | "public_app" | "hybrid" = "auto",
+    options?: { channel?: string; skipAutoSave?: boolean }
   ): Promise<NewsResult> {
     let rawQ = (topicOrQuery || "").trim();
     let selectedEngine = engine;
 
-    // Detect voice shortcut patterns:
-    if (/\bnews\s*2\b|newsdata/i.test(rawQ)) {
+    // Detect voice/chat engine shortcuts:
+    if (/\bnews\s*4\b|\bpublic\s*app\b|\bpublicapp\b/i.test(rawQ)) {
+      if (selectedEngine === "auto") selectedEngine = "public_app";
+      rawQ = rawQ.replace(/\bnews\s*4\b|\bpublic\s*app\b|\bpublicapp\b/gi, "").trim();
+    } else if (/\bnews\s*2\b|newsdata/i.test(rawQ)) {
       selectedEngine = "newsdata";
       rawQ = rawQ.replace(/\bnews\s*2\b|newsdata(\.io)?/gi, "").trim();
     } else if (/\bnews\s*3\b|newsapi/i.test(rawQ)) {
@@ -91,6 +160,7 @@ export class NewsService {
     const cleanQuery = rawQ || undefined;
     const cat = category || this.detectCategory(cleanQuery);
     const requestedCount = Math.min(Math.max(count || 10, 1), 15);
+    const channel = options?.channel || "chat";
 
     if (selectedEngine === "newsdata") {
       return this.getNewsDataLatest(cleanQuery, cat, country, language, requestedCount);
@@ -98,23 +168,181 @@ export class NewsService {
     if (selectedEngine === "newsapi") {
       return this.getNewsApiOrgLatest(cleanQuery, cat, country, requestedCount);
     }
-    if (selectedEngine === "google" || selectedEngine === "auto") {
-      // Default: Google News Live Stream (100% Free & Real-Time)
-      const gRes = await this.getGoogleNewsFallback(cleanQuery, cat, requestedCount);
-      if (gRes.success && gRes.articles.length > 0) {
-        return gRes;
+    if (selectedEngine === "google") {
+      return this.getGoogleNewsFallback(cleanQuery, cat, requestedCount);
+    }
+
+    // Parse multi-location X, Y, Z preferences & Public App intent
+    const parsed = publicAppNewsService.parseNewsQuery(topicOrQuery);
+
+    if (parsed.mode === "clear") {
+      await publicAppNewsService.clearDefaultLocations(channel);
+      return {
+        success: true,
+        totalResults: 0,
+        articles: [],
+        sourceEngine: "public_app",
+        savedLocations: [],
+        message: "✅ Saved default news locations hata diye gaye hain. Ab default all-India news aayegi.",
+      };
+    }
+
+    if (parsed.mode === "show") {
+      const prefs = await publicAppNewsService.getPreferences();
+      const locsText =
+        prefs.defaultLocations.length > 0
+          ? prefs.defaultLocations.join(", ")
+          : "Koi specific jagah saved nahi hai (Pan-India default active hai).";
+      return {
+        success: true,
+        totalResults: 0,
+        articles: [],
+        sourceEngine: "public_app",
+        savedLocations: prefs.defaultLocations,
+        message: `📍 **Saved Default News Locations:** ${locsText}`,
+      };
+    }
+
+    // If explicit X, Y, Z locations were provided
+    if (parsed.locations.length > 0 && (selectedEngine === "auto" || selectedEngine === "public_app" || selectedEngine === "hybrid")) {
+      let activeLocations = parsed.locations;
+      let bannerNote: string | undefined;
+
+      if (parsed.mode === "add" && !options?.skipAutoSave) {
+        const updated = await publicAppNewsService.addDefaultLocations(parsed.locations, channel);
+        activeLocations = updated.defaultLocations;
+        bannerNote = `✅ **Default locations me joda gaya:** ${activeLocations.join(", ")}`;
+      } else if (!parsed.isTemporary && !options?.skipAutoSave) {
+        const updated = await publicAppNewsService.setDefaultLocations(parsed.locations, channel);
+        activeLocations = updated.defaultLocations;
+        bannerNote = `✅ **Default news locations saved:** ${activeLocations.join(", ")}`;
+      } else if (parsed.isTemporary) {
+        const saved = await publicAppNewsService.getPreferences();
+        bannerNote =
+          saved.defaultLocations.length > 0
+            ? `⚡ **One-time lookup (${activeLocations.join(", ")})** — aapke saved defaults (${saved.defaultLocations.join(", ")}) safe hain.`
+            : undefined;
       }
-      // If Google News fails, fallback to NewsData.io then NewsAPI.org
-      const ndRes = await this.getNewsDataLatest(cleanQuery, cat, country, language, requestedCount);
-      if (ndRes.success && ndRes.articles.length > 0) return ndRes;
 
-      const naRes = await this.getNewsApiOrgLatest(cleanQuery, cat, country, requestedCount);
-      if (naRes.success && naRes.articles.length > 0) return naRes;
+      const stories = await publicAppNewsService.fetchMultiLocationNews(
+        activeLocations,
+        requestedCount,
+        parsed.wantsVideo
+      );
 
+      if (stories.length > 0) {
+        const articles = stories.map((s) => this.mapPublicStoryToArticle(s));
+        return {
+          success: true,
+          totalResults: articles.length,
+          topic: activeLocations.join(", "),
+          articles,
+          sourceEngine: "public_app",
+          savedLocations: activeLocations,
+          wantsVideo: parsed.wantsVideo,
+          message: this.formatNewsMessage(
+            `📰 **Local News (${activeLocations.join(" • ")}) — Public App:**`,
+            articles,
+            Math.min(requestedCount, 8),
+            bannerNote
+          ),
+        };
+      }
+
+      // Fallback to Google News with city query if Public App returned empty
+      const fallbackQ = activeLocations.join(" OR ");
+      const gFallback = await this.getGoogleNewsFallback(fallbackQ, undefined, requestedCount);
+      if (gFallback.success && gFallback.articles.length > 0) {
+        gFallback.savedLocations = activeLocations;
+        gFallback.wantsVideo = parsed.wantsVideo;
+        if (bannerNote) gFallback.message = `${bannerNote}\n\n${gFallback.message}`;
+        return gFallback;
+      }
+    }
+
+    // No explicit locations in query: check saved defaults / explicit public_app / hybrid request
+    const savedPrefs = await publicAppNewsService.getPreferences();
+    const hasSavedLocs = savedPrefs.defaultLocations.length > 0;
+
+    if (selectedEngine === "hybrid" || (parsed.wantsMixed && hasSavedLocs)) {
+      const localCount = Math.max(2, Math.ceil(requestedCount / 2));
+      const natCount = Math.max(2, requestedCount - localCount);
+      const [localStories, natRes] = await Promise.all([
+        hasSavedLocs
+          ? publicAppNewsService.fetchMultiLocationNews(savedPrefs.defaultLocations, localCount, parsed.wantsVideo)
+          : publicAppNewsService.fetchLatestBreakingNews(localCount, parsed.wantsVideo ? 3 : 2),
+        this.getGoogleNewsFallback(undefined, cat, natCount),
+      ]);
+      const combined: NewsArticle[] = [
+        ...localStories.map((s) => this.mapPublicStoryToArticle(s)),
+        ...(natRes.articles || []),
+      ].slice(0, requestedCount);
+
+      if (combined.length > 0) {
+        return {
+          success: true,
+          totalResults: combined.length,
+          topic: hasSavedLocs ? savedPrefs.defaultLocations.join(", ") : "India",
+          articles: combined,
+          sourceEngine: "hybrid",
+          savedLocations: savedPrefs.defaultLocations,
+          wantsVideo: parsed.wantsVideo,
+          message: this.formatNewsMessage(
+            `📰 **Local (${hasSavedLocs ? savedPrefs.defaultLocations.join(", ") : "Public App"}) + National Headlines:**`,
+            combined,
+            Math.min(requestedCount, 8)
+          ),
+        };
+      }
+    }
+
+    if (
+      selectedEngine === "public_app" ||
+      (selectedEngine === "auto" && !cat && (parsed.wantsPublicApp || (parsed.isGeneric && hasSavedLocs)))
+    ) {
+      const stories = hasSavedLocs
+        ? await publicAppNewsService.fetchMultiLocationNews(savedPrefs.defaultLocations, requestedCount, parsed.wantsVideo)
+        : await publicAppNewsService.fetchLatestBreakingNews(
+            requestedCount,
+            parsed.wantsVideo ? 3 : 2,
+            parsed.nonLocationTopic
+          );
+
+      if (stories.length > 0) {
+        const articles = stories.map((s) => this.mapPublicStoryToArticle(s));
+        const locHeader = hasSavedLocs ? savedPrefs.defaultLocations.join(" • ") : "India Breaking";
+        return {
+          success: true,
+          totalResults: articles.length,
+          topic: locHeader,
+          articles,
+          sourceEngine: "public_app",
+          savedLocations: savedPrefs.defaultLocations,
+          wantsVideo: parsed.wantsVideo,
+          message: this.formatNewsMessage(
+            `📰 **Live Local News (${locHeader}) — Public App:**`,
+            articles,
+            Math.min(requestedCount, 8)
+          ),
+        };
+      }
+    }
+
+    // Default existing pipeline: Google News Live Stream -> NewsData.io -> NewsAPI.org
+    const gRes = await this.getGoogleNewsFallback(cleanQuery, cat, requestedCount);
+    if (gRes.success && gRes.articles.length > 0) {
+      gRes.savedLocations = savedPrefs.defaultLocations;
+      gRes.wantsVideo = parsed.wantsVideo;
       return gRes;
     }
 
-    return this.getGoogleNewsFallback(cleanQuery, cat, requestedCount);
+    const ndRes = await this.getNewsDataLatest(cleanQuery, cat, country, language, requestedCount);
+    if (ndRes.success && ndRes.articles.length > 0) return ndRes;
+
+    const naRes = await this.getNewsApiOrgLatest(cleanQuery, cat, country, requestedCount);
+    if (naRes.success && naRes.articles.length > 0) return naRes;
+
+    return gRes;
   }
 
   /**
@@ -162,25 +390,31 @@ export class NewsService {
       if (res.ok) {
         const data = await res.json();
         if (data.status === "success" && Array.isArray(data.results)) {
-          const articles: NewsArticle[] = data.results.slice(0, requestedCount).map((r: any) => ({
-            title: r.title,
-            link: r.link,
-            source: r.source_id || r.source_name || "NewsData",
-            sourceIcon: r.source_icon,
-            pubDate: r.pubDate,
-            description: r.description,
-            imageUrl: r.image_url,
-            category: r.category,
-            country: r.country,
-            language: r.language,
-            sentiment: r.sentiment || "neutral",
-            sentimentStats: r.sentiment_stats,
-          }));
-
-          let msg = `📰 **NewsData.io Direct Headlines${cat ? ` (${cat.toUpperCase()})` : ""}:**\n\n`;
-          articles.slice(0, 5).forEach((a, idx) => {
-            msg += `${idx + 1}. **${a.title}**\n   🏛️ _Source: ${a.source}_ | ⏱️ ${a.pubDate || "Just now"}\n`;
+          const articles: NewsArticle[] = data.results.slice(0, requestedCount).map((r: any) => {
+            const pub = r.source_id || r.source_name || "NewsData";
+            return {
+              title: r.title,
+              link: r.link,
+              source: pub,
+              sourceIcon: r.source_icon,
+              pubDate: r.pubDate,
+              description: r.description,
+              imageUrl: r.image_url,
+              sourceEngine: "newsdata_io",
+              sourceStamp: this.buildSourceStamp("newsdata_io", pub),
+              category: r.category,
+              country: r.country,
+              language: r.language,
+              sentiment: r.sentiment || "neutral",
+              sentimentStats: r.sentiment_stats,
+            };
           });
+
+          const msg = this.formatNewsMessage(
+            `📰 **NewsData.io Direct Headlines${cat ? ` (${cat.toUpperCase()})` : ""}:**`,
+            articles,
+            5
+          );
 
           return {
             success: true,
@@ -257,20 +491,26 @@ export class NewsService {
       if (res.ok) {
         const data = await res.json();
         if (data.status === "ok" && Array.isArray(data.articles)) {
-          const articles: NewsArticle[] = data.articles.slice(0, requestedCount).map((r: any) => ({
-            title: r.title,
-            link: r.url,
-            source: r.source?.name || "NewsAPI.org",
-            pubDate: r.publishedAt,
-            description: r.description,
-            imageUrl: r.urlToImage,
-            sentiment: "neutral",
-          }));
-
-          let msg = `📰 **NewsAPI.org Direct Headlines${cat ? ` (${cat.toUpperCase()})` : ""}:**\n\n`;
-          articles.slice(0, 5).forEach((a, idx) => {
-            msg += `${idx + 1}. **${a.title}**\n   🏛️ _Source: ${a.source}_\n`;
+          const articles: NewsArticle[] = data.articles.slice(0, requestedCount).map((r: any) => {
+            const pub = r.source?.name || "NewsAPI.org";
+            return {
+              title: r.title,
+              link: r.url,
+              source: pub,
+              pubDate: r.publishedAt,
+              description: r.description,
+              imageUrl: r.urlToImage,
+              sourceEngine: "newsapi_org",
+              sourceStamp: this.buildSourceStamp("newsapi_org", pub),
+              sentiment: "neutral",
+            };
           });
+
+          const msg = this.formatNewsMessage(
+            `📰 **NewsAPI.org Direct Headlines${cat ? ` (${cat.toUpperCase()})` : ""}:**`,
+            articles,
+            5
+          );
 
           return {
             success: true,
@@ -466,14 +706,14 @@ export class NewsService {
   private detectCategory(query?: string): string | undefined {
     if (!query) return undefined;
     const q = query.toLowerCase();
-    if (q.includes("politics") || q.includes("rajneeti") || q.includes("election") || q.includes("bjp") || q.includes("congress")) return "politics";
-    if (q.includes("tech") || q.includes("technology") || q.includes("ai") || q.includes("apple") || q.includes("google")) return "technology";
-    if (q.includes("business") || q.includes("finance") || q.includes("stock") || q.includes("market") || q.includes("economy") || q.includes("ipo")) return "business";
-    if (q.includes("entertainment") || q.includes("bollywood") || q.includes("movie") || q.includes("cinema") || q.includes("actor")) return "entertainment";
-    if (q.includes("sports") || q.includes("cricket") || q.includes("football") || q.includes("ipl") || q.includes("match")) return "sports";
-    if (q.includes("science") || q.includes("isro") || q.includes("nasa") || q.includes("space")) return "science";
-    if (q.includes("health") || q.includes("medical") || q.includes("doctor") || q.includes("corona")) return "health";
-    if (q.includes("world") || q.includes("international") || q.includes("global") || q.includes("america") || q.includes("russia")) return "world";
+    if (/\b(politics|rajneeti|rajniti|election|bjp|congress)\b/i.test(q)) return "politics";
+    if (/\b(tech|technology|ai|apple|google)\b/i.test(q)) return "technology";
+    if (/\b(business|finance|stock|market|economy|ipo)\b/i.test(q)) return "business";
+    if (/\b(entertainment|bollywood|movie|cinema|actor)\b/i.test(q)) return "entertainment";
+    if (/\b(sports|cricket|football|ipl|match)\b/i.test(q)) return "sports";
+    if (/\b(science|isro|nasa|space)\b/i.test(q)) return "science";
+    if (/\b(health|medical|doctor|corona)\b/i.test(q)) return "health";
+    if (/\b(world|international|global|america|russia)\b/i.test(q)) return "world";
     return undefined;
   }
 
@@ -537,15 +777,18 @@ export class NewsService {
             source,
             link,
             pubDate,
+            sourceEngine: "google_news_live",
+            sourceStamp: this.buildSourceStamp("google_news_live", source),
             sentiment: "neutral",
           });
         }
       }
 
-      let msg = `📰 **Latest Breaking News${cat ? ` (${cat.toUpperCase()})` : ""}:**\n\n`;
-      articles.slice(0, 5).forEach((a, idx) => {
-        msg += `${idx + 1}. **${a.title}**\n   🏛️ _Source: ${a.source}_\n`;
-      });
+      const msg = this.formatNewsMessage(
+        `📰 **Latest Breaking News${cat ? ` (${cat.toUpperCase()})` : ""}:**`,
+        articles,
+        5
+      );
 
       return {
         success: true,
