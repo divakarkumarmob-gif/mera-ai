@@ -533,11 +533,11 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
       },
       {
         name: "download_youtube_video",
-        description: "Download full MP4 video OR audio/music (MP3/M4A) of a YouTube URL, Spotify URL, or song when Boss says 'download', 'download as music', 'download as video', 'music', 'video', etc.",
+        description: "Download full MP4 video OR audio/music (MP3/M4A) of a YouTube, Instagram, Facebook, or Spotify URL, or song when Boss says 'download', 'download as music', 'download as video', 'music', 'video', etc.",
         parameters: {
           type: "OBJECT",
           properties: {
-            queryOrUrl: { type: "STRING", description: "YouTube/Spotify URL or song name; empty string if referring to the last song." },
+            queryOrUrl: { type: "STRING", description: "YouTube, Instagram, Facebook, or Spotify URL or song name; empty string if referring to the last song or pending link." },
             mode: { type: "STRING", description: "'video' for MP4 video (default) or 'audio' for audio/music download." },
           },
           required: [],

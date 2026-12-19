@@ -1,6 +1,10 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import {
   isAllowedYouTubeUrl,
+  isAllowedMediaUrl,
+  getAllowedMediaPlatform,
+  extractInstagramUrl,
+  extractFacebookUrl,
   extractYouTubeWatchUrl,
   extractYouTubeSearchQuery,
   extractSpotifyUrl,
@@ -295,5 +299,41 @@ describe("Video Download Service & Music Platform Links", () => {
     expect(parseVideoDownloadCommand("download as music").matched).toBe(false);
     expect(detectExplicitYouTubeAction("https://youtu.be/OMoU0Pfibc4 download as music")).toBe("music");
     expect(detectExplicitYouTubeAction("https://youtu.be/OMoU0Pfibc4")).toBeNull();
+  });
+
+  it("supports Instagram and Facebook links with strict SSRF host validation", async () => {
+    expect(getAllowedMediaPlatform("https://www.instagram.com/reel/C8xyz123/")).toBe("instagram");
+    expect(getAllowedMediaPlatform("https://instagr.am/reel/Abc123")).toBe("instagram");
+    expect(getAllowedMediaPlatform("https://www.facebook.com/share/r/12345abc/")).toBe("facebook");
+    expect(getAllowedMediaPlatform("https://fb.watch/s0m3ReEl/")).toBe("facebook");
+
+    expect(isAllowedMediaUrl("https://instagram.com.evil.com/reel/abc")).toBe(false);
+    expect(isAllowedMediaUrl("https://l.facebook.com/l.php?u=http://127.0.0.1")).toBe(false);
+    expect(isAllowedMediaUrl("https://169.254.169.254/reel/1")).toBe(false);
+
+    expect(extractInstagramUrl("Dekho ye https://www.instagram.com/reel/C8xyz123/?igsh=abc!")).toBe(
+      "https://www.instagram.com/reel/C8xyz123/?igsh=abc"
+    );
+    expect(extractFacebookUrl("Check https://fb.watch/s0m3ReEl/.")).toBe("https://fb.watch/s0m3ReEl/");
+    expect(extractFacebookUrl("Reel https://www.facebook.com/reel/987654321")).toBe(
+      "https://www.facebook.com/reel/987654321"
+    );
+
+    expect(parseVideoDownloadCommand("download https://www.instagram.com/reel/C8xyz123/")).toEqual({
+      matched: true,
+      queryOrUrl: "https://www.instagram.com/reel/C8xyz123/",
+    });
+    expect(parseVideoDownloadCommand("download https://fb.watch/s0m3ReEl/")).toEqual({
+      matched: true,
+      queryOrUrl: "https://fb.watch/s0m3ReEl/",
+    });
+
+    const igTarget = await resolveVideoTarget("https://www.instagram.com/reel/C8xyz123/");
+    expect(igTarget.target?.platform).toBe("instagram");
+    expect(igTarget.target?.youtubeUrl).toBe("https://www.instagram.com/reel/C8xyz123/");
+
+    const fbTarget = await resolveVideoTarget("https://www.facebook.com/share/r/12345abc/");
+    expect(fbTarget.target?.platform).toBe("facebook");
+    expect(fbTarget.target?.youtubeUrl).toBe("https://www.facebook.com/share/r/12345abc/");
   });
 });

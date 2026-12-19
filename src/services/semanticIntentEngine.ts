@@ -341,13 +341,13 @@ export class SemanticIntentEngine {
       {
         name: "download_youtube_video",
         description:
-          "Download the full MP4 video OR audio/music (MP3/M4A) from a song or YouTube/Spotify link and send it in chat. Call this whenever Boss says 'download', 'download as video', 'download as music', 'music download', 'audio download', 'video download', or picks video/music after sending a YouTube link.",
+          "Download the full MP4 video OR audio/music (MP3/M4A) from any YouTube, Instagram (Reels/Posts), Facebook (Reels/Videos/fb.watch), or Spotify link and send it in chat. Call this whenever Boss shares an Instagram/Facebook/YouTube video link or says 'download', 'download as video', 'download as music', 'music download', 'audio download', 'video download'.",
         parameters: {
           type: "OBJECT",
           properties: {
             queryOrUrl: {
               type: "STRING",
-              description: "YouTube URL, Spotify URL, or song/video name. Leave empty if referring to the last song or pending YouTube link.",
+              description: "YouTube, Instagram, Facebook, or Spotify URL, or song/video name. Leave empty if referring to the last song or pending link.",
             },
             mode: {
               type: "STRING",

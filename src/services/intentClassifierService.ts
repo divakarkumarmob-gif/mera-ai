@@ -90,11 +90,11 @@ const INTENT_FUNCTION_DECLARATIONS = [
   },
   {
     name: "download_youtube_video",
-    description: "Download full MP4 video of the last song, a YouTube link, or a named song/video when user says 'download', 'video download', or 'download <song/url>'.",
+    description: "Download full MP4 video of the last song, a YouTube, Instagram, or Facebook link, or a named song/video when user says 'download', 'video download', or 'download <url/song>'.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        queryOrUrl: { type: Type.STRING, description: "YouTube/Spotify URL or song name (optional for last song follow-up)" }
+        queryOrUrl: { type: Type.STRING, description: "YouTube, Instagram, Facebook, or Spotify URL or song name (optional for last song follow-up)" }
       }
     }
   },

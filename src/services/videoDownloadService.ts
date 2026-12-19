@@ -7,8 +7,6 @@ import { youtubeMusicService } from "./youtubeMusicService";
 import { youtubeService } from "./youtubeService";
 import { whatsappFeatureEngine } from "./whatsappFeatureEngine";
 
-const require = createRequire(import.meta.url);
-
 const ALLOWED_YOUTUBE_HOSTS = new Set([
   "youtube.com",
   "www.youtube.com",
@@ -16,6 +14,24 @@ const ALLOWED_YOUTUBE_HOSTS = new Set([
   "youtu.be",
   "music.youtube.com",
 ]);
+
+const ALLOWED_INSTAGRAM_HOSTS = new Set([
+  "instagram.com",
+  "www.instagram.com",
+  "m.instagram.com",
+  "instagr.am",
+]);
+
+const ALLOWED_FACEBOOK_HOSTS = new Set([
+  "facebook.com",
+  "www.facebook.com",
+  "m.facebook.com",
+  "web.facebook.com",
+  "fb.watch",
+  "www.fb.watch",
+]);
+
+export type SocialMediaPlatform = "youtube" | "instagram" | "facebook";
 
 const NON_VIDEO_DOWNLOAD_NOUNS =
   /\b(pdf|docx?|xlsx?|csv|pptx?|apk|exe|msi|zip|rar|tar|gz|image|photo|pic|wallpaper|resume|cv|admit\s*card|hall\s*ticket|certificate|bill|receipt|invoice|report|screenshot|form|syllabus|timetable|notice)\b/i;
@@ -26,6 +42,7 @@ export interface ResolvedVideoTarget {
   title: string;
   artist: string;
   spotifyUrl: string;
+  platform?: SocialMediaPlatform;
 }
 
 export interface VideoDownloadResult {
@@ -83,25 +100,80 @@ export interface LastSongSnapshot {
 
 function getFfmpegBinaryPath(): string | undefined {
   try {
-    const resolved = require("ffmpeg-static");
+    const req = createRequire(
+      typeof __filename === "string" && __filename.length > 0
+        ? __filename
+        : path.join(process.cwd(), "package.json")
+    );
+    const resolved = req("ffmpeg-static");
     if (typeof resolved === "string" && resolved.length > 0 && fs.existsSync(resolved)) {
       return resolved;
     }
   } catch {
-    // Fallback to yt-dlp without explicit ffmpeg binary
+    // Fall back to direct node_modules binary path
   }
-  return undefined;
+  const directBin = path.join(
+    process.cwd(),
+    "node_modules",
+    "ffmpeg-static",
+    process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"
+  );
+  return fs.existsSync(directBin) ? directBin : undefined;
+}
+
+export function getAllowedMediaPlatform(rawUrl: string): SocialMediaPlatform | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (ALLOWED_YOUTUBE_HOSTS.has(host)) return "youtube";
+    if (ALLOWED_INSTAGRAM_HOSTS.has(host)) return "instagram";
+    if (ALLOWED_FACEBOOK_HOSTS.has(host)) return "facebook";
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function isAllowedYouTubeUrl(rawUrl: string): boolean {
-  if (!rawUrl || typeof rawUrl !== "string") return false;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-    return ALLOWED_YOUTUBE_HOSTS.has(parsed.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
+  return getAllowedMediaPlatform(rawUrl) === "youtube";
+}
+
+export function isAllowedMediaUrl(rawUrl: string): boolean {
+  return getAllowedMediaPlatform(rawUrl) !== null;
+}
+
+export function extractInstagramUrl(text?: string): string | null {
+  if (!text) return null;
+  const match = text.match(
+    /https?:\/\/(?:www\.|m\.)?(?:instagram\.com\/(?:reel|reels|p|tv|stories|share)\/[^\s<>()]+|instagr\.am\/(?:reel|p|tv)\/[^\s<>()]+)/i
+  );
+  if (!match) return null;
+  const candidate = match[0].replace(/[),.;!?]+$/, "");
+  return getAllowedMediaPlatform(candidate) === "instagram" ? candidate : null;
+}
+
+export function extractFacebookUrl(text?: string): string | null {
+  if (!text) return null;
+  const match = text.match(
+    /https?:\/\/(?:(?:www\.|m\.|web\.)?facebook\.com\/(?:reel|reels|watch\/?\?|share\/[rvp]\/|story\.php\?|video\.php\?|[^\s<>()]+?\/(?:videos|reel|posts)\/)[^\s<>()]*|(?:www\.)?fb\.watch\/[^\s<>()]+)/i
+  );
+  if (!match) return null;
+  const candidate = match[0].replace(/[),.;!?]+$/, "");
+  return getAllowedMediaPlatform(candidate) === "facebook" ? candidate : null;
+}
+
+export function extractSocialMediaUrl(
+  text?: string
+): { url: string; platform: SocialMediaPlatform } | null {
+  const yt = extractYouTubeWatchUrl(text);
+  if (yt) return { url: yt, platform: "youtube" };
+  const ig = extractInstagramUrl(text);
+  if (ig) return { url: ig, platform: "instagram" };
+  const fb = extractFacebookUrl(text);
+  if (fb) return { url: fb, platform: "facebook" };
+  return null;
 }
 
 export function extractYouTubeWatchUrl(text?: string): string | null {
@@ -110,7 +182,7 @@ export function extractYouTubeWatchUrl(text?: string): string | null {
     /https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?[^\s<>()]+|shorts\/[\w-]+[^\s<>()]*)|youtu\.be\/[\w-]+[^\s<>()]*)/i
   );
   if (!match) return null;
-  const candidate = match[0].replace(/[),.;]+$/, "");
+  const candidate = match[0].replace(/[),.;!?]+$/, "");
   if (!isAllowedYouTubeUrl(candidate)) return null;
   const id = youtubeService.extractVideoId(candidate);
   if (!id) return null;
@@ -228,8 +300,12 @@ export function parseVideoDownloadCommand(
     return { matched: true, queryOrUrl: "" };
   }
 
-  // Explicit YouTube / Spotify URL combined with download intent
-  const urlInText = extractYouTubeWatchUrl(trimmed) || extractSpotifyUrl(trimmed);
+  // Explicit YouTube / Instagram / Facebook / Spotify URL combined with download intent
+  const urlInText =
+    extractYouTubeWatchUrl(trimmed) ||
+    extractInstagramUrl(trimmed) ||
+    extractFacebookUrl(trimmed) ||
+    extractSpotifyUrl(trimmed);
   if (urlInText && /\b(download|dl|video|mp4|bhejo|nikalo|save)\b/i.test(normalized)) {
     return { matched: true, queryOrUrl: urlInText };
   }
@@ -305,7 +381,30 @@ export async function resolveVideoTarget(
   const trimmedInput = (queryOrUrl || "").trim();
   const quoted = options?.quotedText || "";
 
-  // 1. Direct YouTube watch URL in query or quoted reply
+  // 1. Direct Instagram / Facebook Reel or Video URL in query or quoted reply
+  const directSocialUrl =
+    extractInstagramUrl(trimmedInput) ||
+    extractFacebookUrl(trimmedInput) ||
+    extractInstagramUrl(quoted) ||
+    extractFacebookUrl(quoted);
+  if (directSocialUrl) {
+    const platform = getAllowedMediaPlatform(directSocialUrl) || "instagram";
+    const slugMatch = directSocialUrl.match(/\/(?:reel|reels|p|tv|videos|share\/[rvp])\/([a-zA-Z0-9_-]+)/i);
+    const idSlug = slugMatch?.[1] || String(Date.now());
+    const label = platform === "instagram" ? "Instagram Reel / Video" : "Facebook Video";
+    return {
+      target: {
+        youtubeUrl: directSocialUrl,
+        videoId: `${platform}_${idSlug}`,
+        title: label,
+        artist: platform === "instagram" ? "Instagram" : "Facebook",
+        spotifyUrl: "",
+        platform,
+      },
+    };
+  }
+
+  // 2. Direct YouTube watch URL in query or quoted reply
   const directWatchUrl = extractYouTubeWatchUrl(trimmedInput) || extractYouTubeWatchUrl(quoted);
   if (directWatchUrl) {
     const videoId = youtubeService.extractVideoId(directWatchUrl) || "";
@@ -331,6 +430,7 @@ export async function resolveVideoTarget(
           title !== "YouTube Video"
             ? `https://open.spotify.com/search/${encodeURIComponent(title)}`
             : "https://open.spotify.com",
+        platform: "youtube",
       },
     };
   }
@@ -492,19 +592,28 @@ export async function downloadVideoBuffer(
     return { success: false, message: error || "❌ Video target resolve nahi ho saka." };
   }
 
-  if (!isAllowedYouTubeUrl(target.youtubeUrl)) {
-    return { success: false, message: "❌ Sirf valid YouTube URLs hi download kiye ja sakte hain." };
+  if (!isAllowedMediaUrl(target.youtubeUrl)) {
+    return { success: false, message: "❌ Sirf valid YouTube, Instagram ya Facebook URLs hi download kiye ja sakte hain." };
   }
 
+  const platform = target.platform || getAllowedMediaPlatform(target.youtubeUrl) || "youtube";
   const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "friday-vid-"));
   const fileStem = target.videoId || "video";
   const hasFfmpeg = Boolean(getFfmpegBinaryPath());
-  const formatPlans = hasFfmpeg
-    ? [
-        "bestvideo[vcodec^=avc1][height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][vcodec!=none][acodec!=none]/18",
-        "bestvideo[vcodec^=avc1][height<=360][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=360]+bestaudio/18/best[vcodec!=none][acodec!=none]",
-      ]
-    : ["18/best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]"];
+  const formatPlans =
+    platform === "instagram" || platform === "facebook"
+      ? hasFfmpeg
+        ? [
+            "bestvideo[vcodec^=avc1][height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best[ext=mp4]/bestvideo[height<=720]+bestaudio/best",
+            "bestvideo[height<=480]+bestaudio/best[height<=480]/worst[ext=mp4]/best",
+          ]
+        : ["best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]/best"]
+      : hasFfmpeg
+        ? [
+            "bestvideo[vcodec^=avc1][height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][vcodec!=none][acodec!=none]/18",
+            "bestvideo[vcodec^=avc1][height<=360][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=360]+bestaudio/18/best[vcodec!=none][acodec!=none]",
+          ]
+        : ["18/best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]"];
 
   try {
     let downloaded: { buffer: Buffer; ext: string } | null = null;
@@ -533,6 +642,15 @@ export async function downloadVideoBuffer(
       const sizeHint = /max-filesize|File is larger/i.test(errMsg)
         ? ` Video size ${maxSizeMB}MB WhatsApp/Telegram bot limit se zyada hai.`
         : "";
+      const privateHint =
+        (platform === "instagram" || platform === "facebook") &&
+        /login|cookies|private|sign in|authentication|No video formats|There is no video/i.test(errMsg)
+          ? " Ye post private/login-protected ho sakti hai ya isme downloadable video nahi hai (sirf public Reels/Videos download hote hain)."
+          : "";
+      const linksLine =
+        platform === "youtube"
+          ? `▶️ YouTube: ${target.youtubeUrl}\n🟢 Spotify: ${target.spotifyUrl}`
+          : `🔗 Link: ${target.youtubeUrl}`;
       return {
         success: false,
         youtubeUrl: target.youtubeUrl,
@@ -540,11 +658,21 @@ export async function downloadVideoBuffer(
         videoId: target.videoId,
         title: target.title,
         artist: target.artist,
-        message: `⚠️ "${target.title}" ka video download nahi ho paya.${sizeHint}\n▶️ YouTube: ${target.youtubeUrl}\n🟢 Spotify: ${target.spotifyUrl}`,
+        message: `⚠️ "${target.title}" ka video download nahi ho paya.${sizeHint}${privateHint}\n${linksLine}`,
       };
     }
 
     const fileSizeMB = Number((downloaded.buffer.byteLength / (1024 * 1024)).toFixed(2));
+    const captionHeader =
+      platform === "instagram"
+        ? `📸 *Instagram Video*`
+        : platform === "facebook"
+          ? `📘 *Facebook Video*`
+          : `🎬 *${target.title}*${target.artist ? ` — ${target.artist}` : ""}`;
+    const captionLinks =
+      platform === "youtube"
+        ? `▶️ *YouTube:* ${target.youtubeUrl}\n🟢 *Spotify:* ${target.spotifyUrl}`
+        : `🔗 *Source:* ${target.youtubeUrl}\n💡 _Sirf audio chahiye to reply karein:_ *"download as music"*`;
     return {
       success: true,
       videoBuffer: downloaded.buffer,
@@ -554,7 +682,7 @@ export async function downloadVideoBuffer(
       title: target.title,
       artist: target.artist,
       fileSizeMB,
-      message: `🎬 *${target.title}*${target.artist ? ` — ${target.artist}` : ""}\n📦 *Size:* ${fileSizeMB} MB\n▶️ *YouTube:* ${target.youtubeUrl}\n🟢 *Spotify:* ${target.spotifyUrl}`,
+      message: `${captionHeader}\n📦 *Size:* ${fileSizeMB} MB\n${captionLinks}`,
     };
   } finally {
     await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -584,9 +712,11 @@ export async function downloadAudioBuffer(
     return { success: false, message: error || "❌ Audio target resolve nahi ho saka." };
   }
 
-  if (!isAllowedYouTubeUrl(target.youtubeUrl)) {
-    return { success: false, message: "❌ Sirf valid YouTube URLs hi download kiye ja sakte hain." };
+  if (!isAllowedMediaUrl(target.youtubeUrl)) {
+    return { success: false, message: "❌ Sirf valid YouTube, Instagram ya Facebook URLs hi download kiye ja sakte hain." };
   }
+
+  const platform = target.platform || getAllowedMediaPlatform(target.youtubeUrl) || "youtube";
 
   const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "friday-aud-"));
   const fileStem = target.videoId || "audio";
@@ -636,6 +766,10 @@ export async function downloadAudioBuffer(
 
     const fileSizeMB = Number((downloaded.buffer.byteLength / (1024 * 1024)).toFixed(2));
     const mimeType = downloaded.ext === "mp3" ? "audio/mpeg" : "audio/mp4";
+    const audioLinksLine =
+      platform === "youtube"
+        ? `▶️ *YouTube:* ${target.youtubeUrl}\n🟢 *Spotify:* ${target.spotifyUrl}`
+        : `🔗 *Source:* ${target.youtubeUrl}`;
     return {
       success: true,
       audioBuffer: downloaded.buffer,
@@ -646,7 +780,7 @@ export async function downloadAudioBuffer(
       title: target.title,
       artist: target.artist,
       fileSizeMB,
-      message: `🎵 *${target.title}*${target.artist ? ` — ${target.artist}` : ""}\n📦 *Audio Size:* ${fileSizeMB} MB\n▶️ *YouTube:* ${target.youtubeUrl}\n🟢 *Spotify:* ${target.spotifyUrl}`,
+      message: `🎵 *${target.title}*${target.artist ? ` — ${target.artist}` : ""}\n📦 *Audio Size:* ${fileSizeMB} MB\n${audioLinksLine}`,
     };
   } finally {
     await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -877,7 +1011,51 @@ export async function handleYouTubeLinkInteraction(params: {
   const quotedYtUrl = extractYouTubeWatchUrl(quotedText);
   const linkInText = extractYouTubeWatchUrl(trimmed);
 
-  // Case 1: Message contains a YouTube link
+  // Case 1A: Instagram or Facebook link -> directly download MP4 video (or audio if explicitly asked)
+  const socialMediaLink = extractInstagramUrl(trimmed) || extractFacebookUrl(trimmed);
+  if (socialMediaLink) {
+    const socialPlatform = getAllowedMediaPlatform(socialMediaLink) || "instagram";
+    const explicitAction = detectExplicitYouTubeAction(trimmed);
+    const label = socialPlatform === "instagram" ? "Instagram" : "Facebook";
+    const actionMode: YouTubeLinkAction = explicitAction === "music" ? "music" : "video";
+
+    setPendingYouTubeChoice(chatId, {
+      videoId: `${socialPlatform}_${Date.now()}`,
+      youtubeUrl: socialMediaLink,
+      title: `${label} Video`,
+      channelName: label,
+    });
+
+    if (actionMode === "music") {
+      await channels.sendStatus?.("upload_audio").catch(() => {});
+      await channels.sendText(`🎵 *${label} se audio/music download kar rahi hoon...* ⏳`);
+      const audRes = await downloadAudioBuffer(socialMediaLink, { chatId });
+      if (audRes.success && audRes.audioBuffer) {
+        await channels.sendAudio(
+          audRes.audioBuffer,
+          audRes.message,
+          audRes.title,
+          audRes.artist,
+          audRes.mimeType
+        );
+      } else {
+        await channels.sendText(audRes.message);
+      }
+      return true;
+    }
+
+    await channels.sendStatus?.("upload_video").catch(() => {});
+    await channels.sendText(`📥 *${label} Video/Reel download kar rahi hoon...* ⏳`);
+    const vidRes = await downloadVideoBuffer(socialMediaLink, { chatId });
+    if (vidRes.success && vidRes.videoBuffer) {
+      await channels.sendVideo(vidRes.videoBuffer, vidRes.message);
+    } else {
+      await channels.sendText(vidRes.message);
+    }
+    return true;
+  }
+
+  // Case 1B: Message contains a YouTube link
   if (linkInText) {
     const videoId = youtubeService.extractVideoId(linkInText) || "";
     const explicitAction = detectExplicitYouTubeAction(trimmed);
@@ -932,18 +1110,20 @@ export async function handleYouTubeLinkInteraction(params: {
   }
 
   // Case 2: Follow-up reply ("summary"/"1", "music"/"2", "video"/"3", or explicit "download as music ...")
+  const quotedSocialUrl =
+    quotedYtUrl || extractInstagramUrl(quotedText) || extractFacebookUrl(quotedText);
   const isPromptQuoted =
-    !!quotedYtUrl ||
+    !!quotedSocialUrl ||
     !!(
       quotedText &&
-      /YouTube Link Detected|Summary.*Download as Music.*Download as Video|YouTube Video Intelligence/is.test(
+      /YouTube Link Detected|Summary.*Download as Music.*Download as Video|YouTube Video Intelligence|Instagram Video|Facebook Video/is.test(
         quotedText
       )
     );
   const followUp = parseYouTubeChoiceFollowUp(trimmed, Boolean(pending || isPromptQuoted));
   if (!followUp) return false;
 
-  // If user searched a newer song via @song AFTER the YouTube link prompt and just types "download", prefer the newer song
+  // If user searched a newer song via @song AFTER the link prompt and just types "download", prefer the newer song
   if (followUp.action === "video" && /^download\b/i.test(trimmed) && pending && !isPromptQuoted) {
     const lastSong = whatsappFeatureEngine.getLastSong(chatId);
     if (lastSong && lastSong.timestamp > pending.timestamp) {
@@ -972,7 +1152,7 @@ export async function handleYouTubeLinkInteraction(params: {
     return true;
   }
 
-  const targetUrl = quotedYtUrl || pending?.youtubeUrl;
+  const targetUrl = quotedSocialUrl || pending?.youtubeUrl;
   if (!targetUrl) {
     if (followUp.action === "music") {
       await executeYouTubeChoiceAction({
