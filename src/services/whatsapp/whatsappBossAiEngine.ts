@@ -462,18 +462,21 @@ export class WhatsAppBossAiEngine {
     const { humanComprehensionEngine } = await import("../humanComprehensionEngine");
     const { aiAdvancedLearningService } = await import("../aiAdvancedLearningService");
     const { bossDirectivesService } = await import("../bossDirectivesService");
+    const { dynamicWorkflowService } = await import("../dynamicWorkflowService");
     const { fridayChildTrainingService } = await import("../fridayChildTrainingService");
     const { contactsService } = await import("../contactsService");
     const { chatGptMemoryEngine } = await import("../chatGptMemoryEngine");
 
     const [
       directivesContext,
+      workflowsContext,
       contactsListContext,
       trainingLessonsContext,
       memoryContext,
       bossStyleContext,
     ] = await Promise.all([
       bossDirectivesService.compileDirectivesPrompt(),
+      dynamicWorkflowService.compileWorkflowsPrompt(),
       contactsService.compileContactsForPrompt(),
       fridayChildTrainingService.compileTrainingPrompt(messageText),
       memoryEngine.compileLeanMemoryPrompt(),
@@ -871,16 +874,16 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
       },
       {
         name: "create_automated_cron_task",
-        description: "Schedule or create a recurring automated daily or timed cron task for Boss DK (e.g. 'har roz shaam 6 bje weather news bhej dena', 'daily shaam 6 baje kahan ho boss msg karna', 'subah 6 bje weather update', '6:10 me top 10 news bhejna', 'har Monday 8 AM briefing'). You MUST invoke this tool immediately whenever Boss asks you to send or do anything recurring, daily, or at a specific time every day.",
+        description: "Schedule or create ANY recurring automated daily or timed cron task for Boss DK (e.g. 'har roz shaam 6 bje weather news bhej dena', 'subah 5 bje morning brief', or ANY custom multi-step brief Boss describes). Use 'ai_workflow' for ANY custom multi-step routine Boss invents!",
         parameters: {
           type: "OBJECT",
           properties: {
-            title: { type: "STRING", description: "Title of task, e.g. 'Daily 6 PM Weather & Check-In', 'Morning Weather Update', 'Top 10 News Briefing'" },
-            timeString: { type: "STRING", description: "Target time, e.g. '06:00 PM', '06:00 AM', '6:10 am', '6:00 PM', '18:00'" },
-            frequency: { type: "STRING", description: "Frequency, e.g. 'daily' (default), 'weekdays', 'weekends', 'monday', 'tuesday,friday'" },
-            actionType: { type: "STRING", enum: ["weather_update", "news_briefing", "custom_prompt"], description: "Type of action to perform. Use 'custom_prompt' for custom check-ins or combined messages (e.g. weather + 'kahan ho boss')." },
+            title: { type: "STRING", description: "Title of task, e.g. 'Daily 7 PM Market & News Brief'" },
+            timeString: { type: "STRING", description: "Target time, e.g. '06:00 PM', '05:00 AM', '18:00'" },
+            frequency: { type: "STRING", description: "Frequency, e.g. 'daily' (default), 'weekdays', 'weekends', 'monday'" },
+            actionType: { type: "STRING", enum: ["ai_workflow", "morning_5am_brief", "weather_update", "news_briefing", "custom_prompt"], description: "Use 'ai_workflow' for any multi-tool or custom dynamic routine, 'morning_5am_brief' for the 5 AM brief, or simple presets." },
             city: { type: "STRING", description: "Optional city for weather update (default: 'Patna')" },
-            messageBody: { type: "STRING", description: "The message body, check-in greeting, or custom prompt to deliver to Boss" }
+            messageBody: { type: "STRING", description: "For 'ai_workflow', write the FULL step-by-step instruction prompt to run at the scheduled time." }
           },
           required: ["title", "timeString", "actionType"]
         }
@@ -2051,6 +2054,7 @@ RULE: You MUST FIRST read and understand the PREVIOUS QUOTED MESSAGE, and THEN a
 
 BOSS IDENTITY & MEMORY:
 ${directivesContext}
+${workflowsContext}
 
 DK'S CONTACTS BOOK & RELATIONSHIPS (Friends, Family & Contacts):
 ${contactsListContext}
@@ -2078,8 +2082,13 @@ ${intimateCompanionPrompts}
 - NEVER EVER claim "Maine message bhej diya", "Message sent", or "Done Boss! Message chala gaya" in your plain text reply UNLESS you have ACTUALLY INVOKED the 'send_whatsapp_message' tool during this turn!
 - If you compose a message for any contact, CALL 'send_whatsapp_message' with the message body.
 
-⏰ RECURRING CRON AUTOMATION & DAILY ROUTINES MANDATE:
-- Whenever Boss asks to send him anything daily, recurringly, or at a specific time (e.g. "har roz / daily shaam 6 bje weather ka news bhej dena", "roz subah 7 bje jagana / briefing bhejna"), YOU MUST IMMEDIATELY INVOKE 'create_automated_cron_task'!
+⏰ RECURRING CRON AUTOMATION, SELF-PROGRAMMING & DYNAMIC WORKFLOWS MANDATE:
+- Boss NEVER needs to ask a developer for new daily routines, custom digests, behavior rules, or command shortcuts! You can build and save them yourself right here:
+  • Custom multi-step command / macro ("jab main X bolu to Y aur Z karna"): call 'save_custom_workflow' immediately!
+  • Recurring / daily / timed multi-step routine ("har roz sham 7 baje Patna petrol rate + news + unread messages bhejna"): call 'create_automated_cron_task' with actionType: 'ai_workflow' and the full step-by-step instructionPrompt in messageBody!
+  • Triggering a saved workflow or complex multi-step query: call 'run_dynamic_workflow'!
+  • Permanent rule or word change ("ab se hamesha aise bolna / X ko Y samajhna"): call 'add_boss_directive'!
+  • Explicit codebase / UI / backend code modification ("code me naya endpoint / page / feature add karo"): call 'submit_self_code_upgrade' (CodeAgent will analyze and ask Boss for 'yes'/'ok' approval right on WhatsApp/Telegram)!
 
 📋 MULTI-QUERY & RAPID-MESSAGE BATCH MANDATE (CRITICAL):
 - When Boss sends multiple messages or multiple questions/instructions in one message (separated by line breaks or sent back-to-back):

@@ -36,6 +36,7 @@ import { serverFirewallService } from "./src/services/serverFirewallService";
 import { scheduledAutomationService } from "./src/services/scheduledAutomationService";
 import { fridayStudyService } from "./src/services/fridayStudyService";
 import { neetTestPrepScheduler } from "./src/services/neetTestPrepScheduler";
+import { neetNtaSyncService } from "./src/services/neetNtaSyncService";
 import { neetLiveTestService } from "./src/services/neetLiveTestService";
 import { buildGeminiChatHistory } from "./src/utils/geminiHistoryHelper";
 import { freeFireGamingService } from "./src/services/freeFireGamingService";
@@ -308,6 +309,7 @@ async function startServer() {
   scheduledAutomationService.start();
   fridayStudyService.start();
   neetTestPrepScheduler.start();
+  neetNtaSyncService.start();
 
   backgroundTasksService.onTaskChange((task) => {
     const payload = JSON.stringify({ type: "background_task_event", task });

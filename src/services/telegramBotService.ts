@@ -1014,6 +1014,10 @@ class TelegramBotService {
       get_news: "📰 Taaza khabar dekh rahi hoon",
       get_public_app_utility: "⚡ Public App utility check kar rahi hoon",
       get_morning_brief: "☀️ Morning Brief taiyar kar rahi hoon",
+      get_neet_nta_updates: "🩺 Official NTA NEET updates check kar rahi hoon",
+      save_custom_workflow: "⚙️ Custom workflow save kar rahi hoon",
+      run_dynamic_workflow: "⚡ Custom workflow execute kar rahi hoon",
+      submit_self_code_upgrade: "🤖 CodeAgent upgrade task bana rahi hoon",
       get_cricket_scores: "🏏 Live score check kar rahi hoon",
       search_memory: "🧠 Purani memory dekh rahi hoon",
       get_upcoming_meetings: "📅 Meetings check kar rahi hoon",
@@ -2264,6 +2268,7 @@ Provide a 2-4 sentence executive digest of main topics, project updates, member 
     }
 
     const { bossDirectivesService } = await import("./bossDirectivesService");
+    const { dynamicWorkflowService } = await import("./dynamicWorkflowService");
     const { fridayChildTrainingService } = await import("./fridayChildTrainingService");
     const { aiAdvancedLearningService } = await import("./aiAdvancedLearningService");
     const { groupCollectiveLearningService } = await import("./groupCollectiveLearningService");
@@ -2278,12 +2283,14 @@ Provide a 2-4 sentence executive digest of main topics, project updates, member 
 
     const [
       directivesContext,
+      workflowsContext,
       trainingContext,
       bossStyleContext,
       leanMemoryContext,
       groupContext,
     ] = await Promise.all([
       bossDirectivesService.compileDirectivesPrompt(),
+      dynamicWorkflowService.compileWorkflowsPrompt(),
       fridayChildTrainingService.compileTrainingPrompt(messageText),
       aiAdvancedLearningService.compileBossStylePrompt(),
       isOwner ? memoryEngine.compileLeanMemoryPrompt() : Promise.resolve(""),
@@ -2326,6 +2333,7 @@ REAL-TIME TEMPORAL GROUNDING (IST — INTERNET SYNCED):
 • When asked for time, date, day, or another city's time, call 'get_current_time' (when available) or use the exact synced IST values above.
 
 ${directivesContext}
+${workflowsContext}
 
 ${trainingContext}
 
@@ -2361,7 +2369,13 @@ ${
 1. Address him warmly and respectfully as "Boss" or "Boss DK".
 2. Answer all his questions directly, execute his requests, provide smart advice, coding help, or engage in natural conversation.
 3. Be deeply loyal, helpful, intelligent, and crisp (2-4 natural sentences).
-4. HUMAN TIME & SCHEDULE INTUITION:
+4. HUMAN TIME, SCHEDULE & SELF-PROGRAMMING INTUITION:
+   - Boss can invent NEW routines, recurring multi-step digests, or behavior rules directly on Telegram without editing code:
+     • Use 'save_custom_workflow' when Boss says "jab main X bolu to Y aur Z karna".
+     • Use 'create_automated_cron_task' (with actionType: 'ai_workflow') for ANY recurring multi-step schedule ("har roz subah/sham X baje ye sab bhejna").
+     • Use 'run_dynamic_workflow' when Boss triggers a saved custom workflow.
+     • Use 'add_boss_directive' for permanent rules/word replacements.
+     • Use 'submit_self_code_upgrade' ONLY when Boss explicitly asks to change source code/UI/backend.
    - If Boss gives an exact time (e.g. "9 bje call karna", "12 bje khana khana hai"), schedule at that exact time.
    - If Boss gives a broad natural window without exact hour (e.g. "kal subah call karna", "shaam ko message karna"):
      • Understand natural daily rhythm: 'subah' = ~08:00 AM (sweet spot between 5 AM and 9 AM), 'dopahar' = ~01:00 PM, 'shaam' = ~06:00 PM.
@@ -2510,7 +2524,8 @@ This format MUST be used:
     // ── IF FRIDAY MODE B OR NIGHT INTIMATE/EXPLICIT BOSS DM (10 PM – 5 AM IST): Uncensored Routing ────
     if (isOwner && (currentMode === "mode_b" || (allowBossIntimate && isExplicitMsg))) {
       const uncensoredReply = await fridayModeService.queryUncensoredEngine({
-        systemInstruction: `You are Friday AI, DK's (Divakar Kumar) personal super-intelligence on Telegram. Address him warmly.\n${circadianPhase?.promptAddendum || ""}\n${directivesContext}\n${trainingContext}\n${bossStyleContext}`,
+        systemInstruction: `You are Friday AI, DK's (Divakar Kumar) personal super-intelligence on Telegram. Address him warmly.\n${circadianPhase?.promptAddendum || ""}\n${directivesContext}
+${workflowsContext}\n${trainingContext}\n${bossStyleContext}`,
         userMessage: messageText,
         includeModeBAddendum: currentMode === "mode_b",
       });
@@ -4928,6 +4943,22 @@ INSTRUCTIONS:
           });
           await this.sendMessage(chatId, brief.message);
           return { handled: true, replyText: brief.message };
+        }
+
+        case "get_neet_nta_updates": {
+          const { neetNtaSyncService } = await import("./neetNtaSyncService");
+          const act = String(parameters.action || "latest").toLowerCase();
+          const res =
+            act === "sync_now"
+              ? await neetNtaSyncService.checkAndNotifyNewUpdates({ forceRefresh: true })
+              : act === "pause"
+                ? { message: "⏸️ Official NTA NEET auto-sync pause kar diya gaya hai.", ...(await neetNtaSyncService.setEnabled(false)) }
+                : act === "resume"
+                  ? { message: "▶️ Official NTA NEET auto-sync resume ho gaya hai (har 1h -> WA & TG).", ...(await neetNtaSyncService.setEnabled(true)) }
+                  : await neetNtaSyncService.getLatestUpdatesSummary(parameters.limit || 8, true);
+          const replyText = res.message || "NTA NEET updates fetch nahi ho sake.";
+          await this.sendMessage(chatId, replyText);
+          return { handled: true, replyText };
         }
 
         case "set_reminder": {

@@ -543,16 +543,16 @@ export class SemanticIntentEngine {
       },
       {
         name: "create_automated_cron_task",
-        description: "Schedule or create a recurring automated daily or timed cron task for Boss DK (e.g. daily weather update, morning news briefing, evening check-in).",
+        description: "Schedule or create ANY recurring automated daily or timed cron task for Boss DK (including arbitrary multi-step instructions like weather + news + petrol rate + messages). Use 'ai_workflow' for ANY custom multi-step routine Boss invents on WhatsApp/Telegram!",
         parameters: {
           type: "OBJECT",
           properties: {
             title: { type: "STRING", description: "Title of task" },
-            timeString: { type: "STRING", description: "Target time, e.g. '06:00 PM', '07:00 AM'" },
-            frequency: { type: "STRING", description: "Frequency ('daily', 'weekdays', etc.)" },
-            actionType: { type: "STRING", enum: ["weather_update", "news_briefing", "custom_prompt"], description: "Type of action" },
+            timeString: { type: "STRING", description: "Target time, e.g. '06:00 PM', '05:00 AM'" },
+            frequency: { type: "STRING", description: "Frequency ('daily', 'weekdays', 'weekends', etc.)" },
+            actionType: { type: "STRING", enum: ["ai_workflow", "morning_5am_brief", "weather_update", "news_briefing", "custom_prompt"], description: "Use 'ai_workflow' for any multi-tool or custom dynamic routine, 'morning_5am_brief' for the 5 AM digest, or simple presets." },
             city: { type: "STRING", description: "Optional city" },
-            messageBody: { type: "STRING", description: "Message body or prompt" },
+            messageBody: { type: "STRING", description: "For 'ai_workflow', write the FULL step-by-step instruction prompt (e.g. 'Fetch Patna weather, top 5 news, petrol rate, and unread WhatsApp summary')." },
           },
           required: ["title", "timeString", "actionType"],
         },
@@ -958,6 +958,71 @@ export class SemanticIntentEngine {
             city: { type: "STRING", description: "Optional city name (defaults to saved news location or Patna)" }
           },
           required: []
+        }
+      },
+      {
+        name: "get_neet_nta_updates",
+        description: "Check or sync official NTA NEET (https://neet.nta.nic.in/) latest news, public notices, admit cards, answer keys, results, and candidate activity links, and push new updates to WhatsApp & Telegram.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            action: { type: "STRING", description: "'latest' (default: show current official updates), 'sync_now' (check & notify new updates on WA/TG), 'pause', 'resume', or 'status'" },
+            limit: { type: "NUMBER", description: "Max items to return (default 8)" }
+          },
+          required: []
+        }
+      },
+      {
+        name: "save_custom_workflow",
+        description: "Create or update a reusable custom multi-step workflow / command / routine directly from WhatsApp or Telegram without editing code (e.g. 'jab main market check bolu to petrol, gold aur mandi bhav dikhana' or 'har roz sham 7 baje X, Y, Z bhejna').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            name: { type: "STRING", description: "Short name of the workflow (e.g. 'market check', 'night digest')" },
+            instructionPrompt: { type: "STRING", description: "Full natural-language steps for Friday to execute using its live tools" },
+            triggerPhrases: { type: "ARRAY", items: { type: "STRING" }, description: "Phrases Boss can say to trigger this workflow" },
+            scheduleTime: { type: "STRING", description: "Optional recurring IST schedule time (e.g. '07:00 PM', '05:00 AM')" },
+            frequency: { type: "STRING", description: "Optional frequency ('daily', 'weekdays', etc.)" }
+          },
+          required: ["name", "instructionPrompt"]
+        }
+      },
+      {
+        name: "run_dynamic_workflow",
+        description: "Execute a saved custom workflow by name/trigger OR run any multi-step Boss instruction on the fly using Friday's full toolset.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            workflowNameOrInstruction: { type: "STRING", description: "Saved workflow name/trigger OR full instruction prompt to run right now" }
+          },
+          required: ["workflowNameOrInstruction"]
+        }
+      },
+      {
+        name: "list_custom_workflows",
+        description: "List all custom workflows/macros Boss has created from WhatsApp or Telegram.",
+        parameters: { type: "OBJECT", properties: {}, required: [] }
+      },
+      {
+        name: "delete_custom_workflow",
+        description: "Delete a saved custom workflow by name or ID.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            nameOrId: { type: "STRING", description: "Workflow name or ID to remove" }
+          },
+          required: ["nameOrId"]
+        }
+      },
+      {
+        name: "submit_self_code_upgrade",
+        description: "ONLY when Boss explicitly asks to modify Friday's own source code, UI, API, or create a brand-new hardcoded integration in the repository. Submits the request to Friday's autonomous CodeAgent for analysis, plan approval via WhatsApp/Telegram ('yes'/'ok'), and PR/commit.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            instruction: { type: "STRING", description: "Exact coding/feature instruction to analyze and implement in the codebase" }
+          },
+          required: ["instruction"]
         }
       },
       {
@@ -1518,6 +1583,99 @@ export class SemanticIntentEngine {
           city: args.city ? String(args.city) : undefined,
         });
         return { success: brief.success, brief, message: brief.message };
+      }
+
+      if (toolName === "get_neet_nta_updates") {
+        const { neetNtaSyncService } = await import("./neetNtaSyncService");
+        const act = String(args.action || "latest").toLowerCase().trim();
+        const limit = args.limit ? Math.min(Math.max(Number(args.limit), 1), 15) : 8;
+        if (act === "sync_now") {
+          return neetNtaSyncService.checkAndNotifyNewUpdates({ forceRefresh: true });
+        }
+        if (act === "pause") {
+          const st = await neetNtaSyncService.setEnabled(false);
+          return { success: true, status: st, message: "⏸️ Official NTA NEET auto-sync pause kar diya gaya hai." };
+        }
+        if (act === "resume") {
+          const st = await neetNtaSyncService.setEnabled(true);
+          return { success: true, status: st, message: "▶️ Official NTA NEET auto-sync resume ho gaya hai (every 1h -> WhatsApp & Telegram)." };
+        }
+        if (act === "status") {
+          const st = await neetNtaSyncService.getStatus();
+          return {
+            success: true,
+            status: st,
+            message: `🩺 *NTA NEET Sync:* ${st.enabled ? "🟢 ACTIVE" : "⏸️ PAUSED"} | Tracked IDs: ${st.seenIds.length}`,
+          };
+        }
+        return neetNtaSyncService.getLatestUpdatesSummary(limit, true);
+      }
+
+      if (toolName === "save_custom_workflow") {
+        const { dynamicWorkflowService } = await import("./dynamicWorkflowService");
+        return dynamicWorkflowService.saveWorkflow({
+          name: String(args.name || "Custom Workflow"),
+          instructionPrompt: String(args.instructionPrompt || ""),
+          triggerPhrases: Array.isArray(args.triggerPhrases) ? args.triggerPhrases.map(String) : undefined,
+          scheduleTime: args.scheduleTime ? String(args.scheduleTime) : undefined,
+          frequency: args.frequency ? String(args.frequency) : undefined,
+          createdVia: ctx.channel,
+        });
+      }
+
+      if (toolName === "run_dynamic_workflow") {
+        const { dynamicWorkflowService } = await import("./dynamicWorkflowService");
+        const query = String(args.workflowNameOrInstruction || "").trim();
+        const saved = await dynamicWorkflowService.findMatchingWorkflow(query);
+        const promptToRun = saved ? saved.instructionPrompt : query;
+        const execRes = await dynamicWorkflowService.runInstruction(promptToRun, {
+          channel: ctx.channel,
+          chatId: ctx.chatId,
+          senderName: ctx.senderName,
+        });
+        return {
+          success: execRes.success,
+          workflowUsed: saved?.name || "ad_hoc",
+          toolsExecuted: execRes.toolsExecuted,
+          message: execRes.output,
+        };
+      }
+
+      if (toolName === "list_custom_workflows") {
+        const { dynamicWorkflowService } = await import("./dynamicWorkflowService");
+        const workflows = await dynamicWorkflowService.listWorkflows();
+        if (workflows.length === 0) {
+          return {
+            success: true,
+            workflows: [],
+            message: "Abhi koi custom workflow saved nahi hai. Bas WhatsApp/Telegram par bol dein: 'Ek workflow save karo...' aur main bana dungi!",
+          };
+        }
+        const msg =
+          `⚙️ *Saved Custom Workflows (${workflows.length}):*\n\n` +
+          workflows
+            .map(
+              (w, i) =>
+                `${i + 1}. *${w.name}*${w.scheduleTime ? ` (${w.scheduleTime} ${w.frequency || "daily"})` : ""}\n   • Triggers: ${w.triggerPhrases.join(", ")}\n   • Steps: ${w.instructionPrompt}`
+            )
+            .join("\n\n");
+        return { success: true, workflows, message: msg };
+      }
+
+      if (toolName === "delete_custom_workflow") {
+        const { dynamicWorkflowService } = await import("./dynamicWorkflowService");
+        return dynamicWorkflowService.deleteWorkflow(String(args.nameOrId || ""));
+      }
+
+      if (toolName === "submit_self_code_upgrade") {
+        const { codeAgentService } = await import("./codeAgentService");
+        const req = await codeAgentService.createRequest(String(args.instruction || ""), "WhatsApp/Telegram Boss");
+        return {
+          success: true,
+          requestId: req.id,
+          status: req.status,
+          message: `🤖 *CodeAgent Task Created (${req.id}):*\nMain codebase analyze karke plan bana rahi hoon. Plan ready hone par aapko yahin WhatsApp/Telegram par approval bhejungi (reply "yes"/"ok" to apply)!`,
+        };
       }
 
       if (toolName === "get_cricket_scores") {

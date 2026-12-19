@@ -4452,6 +4452,24 @@ const rawFunctionDeclarations: any[] = [
       },
       "required": []
     }
+  },
+  {
+    "name": "get_neet_nta_updates",
+    "description": "Fetch or sync official NTA NEET notices, latest news, admit cards, answer keys, results, and candidate activity links directly from https://neet.nta.nic.in/.",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "action": {
+          "type": "STRING",
+          "description": "'latest' (default), 'sync_now' (push new updates to WA/TG), 'pause', 'resume'"
+        },
+        "limit": {
+          "type": "INTEGER",
+          "description": "Maximum number of items to return (default 8)"
+        }
+      },
+      "required": []
+    }
   }
 ];
 

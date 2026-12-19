@@ -3021,6 +3021,16 @@ Please review the codebase, diagnose the root cause, fix the issue with proper e
                   } catch (e: any) {
                     result = { success: false, message: `Morning brief fetch fail hui: ${e?.message || e}` };
                   }
+                } else if (call.name === "get_neet_nta_updates") {
+                  const { action, limit } = call.args || {};
+                  try {
+                    result = await publicApisService.getNeetNtaUpdates(
+                      action ? String(action) : "latest",
+                      typeof limit === "number" ? limit : 8
+                    );
+                  } catch (e: any) {
+                    result = { success: false, message: `NTA NEET updates fetch fail hui: ${e?.message || e}` };
+                  }
                 } else if (call.name === "get_emergency_helplines") {
                   const { serviceType } = call.args || {};
                   try {

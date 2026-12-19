@@ -135,6 +135,18 @@ const INTENT_FUNCTION_DECLARATIONS = [
     }
   },
   {
+    name: "get_neet_nta_updates",
+    description: "Fetch or sync official NTA NEET notices, latest news, admit cards, answer keys, and results from https://neet.nta.nic.in/. Examples: 'neet update batao', 'nta neet notice check karo', 'neet.nta.nic.in sync karo'.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "'latest' (default), 'sync_now', 'pause', 'resume', 'status'" },
+        limit: { type: Type.NUMBER, description: "Number of items (default 8)" }
+      },
+      required: []
+    }
+  },
+  {
     name: "set_reminder",
     description: "Set a reminder/alarm. Examples: 'remind me at 5pm', 'subah 6 baje uthana', '10 minute baad yaad dilana', 'alarm laga do'.",
     parameters: {
@@ -889,6 +901,27 @@ Be decisive. One function call per classification.`;
         confidence: 0.88,
         parameters: { city: cityMatch?.[1] },
         reasoning: "Fallback offline regex match for arranged 5 AM morning brief",
+        originalText: userText,
+      };
+    }
+
+    // 5d. Official NTA NEET (neet.nta.nic.in) Updates & Sync Intent
+    if (
+      /\b(?:neet\.nta\.nic\.in|nta\s*neet|neet\s*(?:update|updates|notice|notices|admit\s*card|answer\s*key|result|score\s*card|sync|news))\b/i.test(
+        clean
+      )
+    ) {
+      let action = "latest";
+      if (/\b(?:sync|refresh|check\s*now)\b/i.test(clean)) action = "sync_now";
+      else if (/\b(?:pause|band|stop)\b/i.test(clean)) action = "pause";
+      else if (/\b(?:resume|start|chalu|on)\b/i.test(clean)) action = "resume";
+      else if (/\bstatus\b/i.test(clean)) action = "status";
+
+      return {
+        action: "get_neet_nta_updates",
+        confidence: 0.9,
+        parameters: { action, limit: 8 },
+        reasoning: "Fallback offline regex match for NTA NEET official website updates/sync",
         originalText: userText,
       };
     }

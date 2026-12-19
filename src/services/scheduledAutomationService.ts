@@ -25,7 +25,7 @@ export interface ScheduledTask {
   targetMinute: number; // 0 - 59
   timeString: string; // e.g. "06:00 AM", "06:10 AM", "05:00 PM"
   frequency: "daily" | "weekdays" | "weekends" | "once" | string; // e.g. "monday", "tuesday,thursday"
-  actionType: "weather_update" | "news_briefing" | "morning_5am_brief" | "whatsapp_contact_message" | "custom_prompt";
+  actionType: "weather_update" | "news_briefing" | "morning_5am_brief" | "ai_workflow" | "whatsapp_contact_message" | "custom_prompt";
   targetContactName?: string;
   targetPhone?: string;
   messageBody?: string;
@@ -206,7 +206,7 @@ class ScheduledAutomationService {
     title: string;
     timeString: string;
     frequency?: string; // "daily", "weekdays", "weekends", "monday", etc.
-    actionType: "weather_update" | "news_briefing" | "morning_5am_brief" | "custom_prompt";
+    actionType: "weather_update" | "news_briefing" | "morning_5am_brief" | "ai_workflow" | "custom_prompt";
     city?: string;
     messageBody?: string;
   }): Promise<{ success: boolean; message: string; task?: ScheduledTask }> {
@@ -460,6 +460,13 @@ class ScheduledAutomationService {
           city: task.city && task.city !== "Patna" ? task.city : undefined,
         });
         await notifyBossOnWhatsAppAndTelegram(brief.message);
+      } else if (task.actionType === "ai_workflow") {
+        const { dynamicWorkflowService } = await import("./dynamicWorkflowService");
+        const { notifyBossOnWhatsAppAndTelegram } = await import("./crossChannelNotifyService");
+        const res = await dynamicWorkflowService.runInstruction(task.messageBody || task.title);
+        if (res.output) {
+          await notifyBossOnWhatsAppAndTelegram(res.output);
+        }
       } else if (task.actionType === "custom_prompt") {
         // Dynamic custom message, check-in greeting (e.g. "Kahan ho boss?", custom weather combo, etc.)
         let dispatchText = task.messageBody || "Boss, aapka daily scheduled check-in time ho gaya hai! Kahan ho Boss? 😊⚡";

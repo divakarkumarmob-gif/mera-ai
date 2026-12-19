@@ -1056,6 +1056,89 @@ export function createAgentToolsRouter(): Router {
     }
   });
 
+  router.get("/api/workflows", async (_req, res) => {
+    try {
+      const { dynamicWorkflowService } = await import("../services/dynamicWorkflowService");
+      const workflows = await dynamicWorkflowService.listWorkflows();
+      res.json({ success: true, workflows });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "workflows_list_failed" });
+    }
+  });
+
+  router.post("/api/workflows", async (req, res) => {
+    try {
+      const { dynamicWorkflowService } = await import("../services/dynamicWorkflowService");
+      const body = req.body || {};
+      const result = await dynamicWorkflowService.saveWorkflow({
+        name: String(body.name || ""),
+        instructionPrompt: String(body.instructionPrompt || ""),
+        triggerPhrases: Array.isArray(body.triggerPhrases) ? body.triggerPhrases.map(String) : undefined,
+        scheduleTime: body.scheduleTime ? String(body.scheduleTime) : undefined,
+        frequency: body.frequency ? String(body.frequency) : undefined,
+        createdVia: "api",
+      });
+      res.json(result);
+    } catch (e: any) {
+      res.status(400).json({ success: false, error: e?.message || "workflow_save_failed" });
+    }
+  });
+
+  router.post("/api/workflows/run", async (req, res) => {
+    try {
+      const { dynamicWorkflowService } = await import("../services/dynamicWorkflowService");
+      const query = String(req.body?.query || req.body?.instructionPrompt || "").trim();
+      const saved = await dynamicWorkflowService.findMatchingWorkflow(query);
+      const execRes = await dynamicWorkflowService.runInstruction(saved ? saved.instructionPrompt : query);
+      res.json({ ...execRes, workflowUsed: saved?.name || "ad_hoc" });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "workflow_run_failed" });
+    }
+  });
+
+  router.delete("/api/workflows/:id", async (req, res) => {
+    try {
+      const { dynamicWorkflowService } = await import("../services/dynamicWorkflowService");
+      const result = await dynamicWorkflowService.deleteWorkflow(String(req.params.id || ""));
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "workflow_delete_failed" });
+    }
+  });
+
+  router.get("/api/neet-nta/updates", async (req, res) => {
+    try {
+      const { neetNtaSyncService } = await import("../services/neetNtaSyncService");
+      const limit = req.query.limit ? Number(req.query.limit) : 10;
+      const force = req.query.refresh === "true";
+      const data = await neetNtaSyncService.getLatestUpdatesSummary(limit, force);
+      res.json(data);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "neet_nta_fetch_failed" });
+    }
+  });
+
+  router.post("/api/neet-nta/sync", async (_req, res) => {
+    try {
+      const { neetNtaSyncService } = await import("../services/neetNtaSyncService");
+      const result = await neetNtaSyncService.checkAndNotifyNewUpdates({ forceRefresh: true });
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "neet_nta_sync_failed" });
+    }
+  });
+
+  router.post("/api/neet-nta/toggle", async (req, res) => {
+    try {
+      const { neetNtaSyncService } = await import("../services/neetNtaSyncService");
+      const enabled = req.body?.enabled !== false;
+      const status = await neetNtaSyncService.setEnabled(enabled);
+      res.json({ success: true, status });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "neet_nta_toggle_failed" });
+    }
+  });
+
   router.get("/api/recipes/search", async (req, res) => {
     try {
       const { query, cuisine, diet, type, maxCalories, minProtein } = req.query;

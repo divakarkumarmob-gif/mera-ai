@@ -3570,6 +3570,15 @@ class WhatsAppBotService {
     senderPhone: string = "owner",
     isVoiceInput: boolean = false
   ): Promise<{ handled: boolean; replyText?: string }> {
+    // Check if Boss is approving/denying a pending CodeAgent self-upgrade plan
+    try {
+      const { codeAgentService } = await import("./codeAgentService");
+      const approvalHandled = await codeAgentService.handleWhatsAppApprovalReply(rawText);
+      if (approvalHandled) {
+        return { handled: true, replyText: "✅ CodeAgent plan response processed." };
+      }
+    } catch {}
+
     const recentBossMsgs = await whatsappHistoryEngine.getRecentBossContext(replyJid, 8);
     const priorBossMsgs = recentBossMsgs.filter((m, idx) => {
       const isTrailingCurrent = idx === recentBossMsgs.length - 1 && m.senderPhone !== "bot" && m.text.trim() === rawText.trim();
@@ -3800,6 +3809,22 @@ class WhatsAppBotService {
           });
           await this.sendHumanLikeMessage(replyJid, brief.message, rawText, messageKey);
           return { handled: true, replyText: brief.message };
+        }
+
+        case "get_neet_nta_updates": {
+          const { neetNtaSyncService } = await import("./neetNtaSyncService");
+          const act = String(parameters.action || "latest").toLowerCase();
+          const res =
+            act === "sync_now"
+              ? await neetNtaSyncService.checkAndNotifyNewUpdates({ forceRefresh: true })
+              : act === "pause"
+                ? { message: "⏸️ Official NTA NEET auto-sync pause kar diya gaya hai.", ...(await neetNtaSyncService.setEnabled(false)) }
+                : act === "resume"
+                  ? { message: "▶️ Official NTA NEET auto-sync resume ho gaya hai (har 1h -> WA & TG).", ...(await neetNtaSyncService.setEnabled(true)) }
+                  : await neetNtaSyncService.getLatestUpdatesSummary(parameters.limit || 8, true);
+          const replyText = res.message || "NTA NEET updates fetch nahi ho sake.";
+          await this.sendHumanLikeMessage(replyJid, replyText, rawText, messageKey);
+          return { handled: true, replyText };
         }
 
         case "set_reminder": {

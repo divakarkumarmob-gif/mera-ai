@@ -1013,6 +1013,21 @@ class PublicApisService {
     return morningBriefService.generateMorningBrief({ city });
   }
 
+  // 27d. Official NTA NEET Live Sync (https://neet.nta.nic.in/)
+  public async getNeetNtaUpdates(action: string = "latest", limit: number = 8): Promise<any> {
+    const { neetNtaSyncService } = await import("./neetNtaSyncService");
+    if (action === "sync_now") return neetNtaSyncService.checkAndNotifyNewUpdates({ forceRefresh: true });
+    if (action === "pause") {
+      const st = await neetNtaSyncService.setEnabled(false);
+      return { success: true, status: st, message: "⏸️ Official NTA NEET auto-sync paused." };
+    }
+    if (action === "resume") {
+      const st = await neetNtaSyncService.setEnabled(true);
+      return { success: true, status: st, message: "▶️ Official NTA NEET auto-sync resumed." };
+    }
+    return neetNtaSyncService.getLatestUpdatesSummary(limit, true);
+  }
+
   // 28. Cricket scores — Real-time Live Scores & Matches
   // Multi-tier: ESPN Cricinfo Live RSS (no key needed), CricAPI (if key configured), and Cricbuzz.
   public async getCricketScores(teamOrQuery?: string): Promise<any> {
