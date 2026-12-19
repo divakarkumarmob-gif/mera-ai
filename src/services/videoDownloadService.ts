@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -90,6 +91,27 @@ export interface YouTubeChannelCallbacks {
 
 const PENDING_YT_TTL_MS = 15 * 60 * 1000;
 const pendingYouTubeChoiceMap = new Map<string, PendingYouTubeChoice>();
+const promptIdToUrlMap = new Map<string, string>();
+
+export function resolvePromptCallbackUrl(chatId: string, promptKey: string): string {
+  const fromKeyMap = promptIdToUrlMap.get(promptKey);
+  if (fromKeyMap && isAllowedMediaUrl(fromKeyMap)) return fromKeyMap;
+
+  const pending = getPendingYouTubeChoice(chatId);
+  if (pending && (pending.videoId === promptKey || !promptKey) && isAllowedMediaUrl(pending.youtubeUrl)) {
+    return pending.youtubeUrl;
+  }
+
+  return `https://www.youtube.com/watch?v=${promptKey}`;
+}
+
+function buildCompactPromptKey(platform: SocialMediaPlatform, rawUrl: string): string {
+  if (platform === "youtube") {
+    return youtubeService.extractVideoId(rawUrl) || `yt_${crypto.createHash("sha1").update(rawUrl).digest("hex").slice(0, 8)}`;
+  }
+  const prefix = platform === "instagram" ? "ig" : "fb";
+  return `${prefix}_${crypto.createHash("sha1").update(rawUrl).digest("hex").slice(0, 10)}`;
+}
 
 export interface LastSongSnapshot {
   title: string;
@@ -512,6 +534,50 @@ export async function resolveVideoTarget(
   };
 }
 
+async function prepareOptionalCookieFile(
+  tmpDir: string,
+  platform: SocialMediaPlatform
+): Promise<string | undefined> {
+  if (platform !== "youtube") return undefined;
+  const b64 = (process.env.YOUTUBE_COOKIES_B64 || "").trim();
+  const raw = (process.env.YOUTUBE_COOKIES || "").trim();
+  let cookieContent = "";
+  if (b64) {
+    try {
+      cookieContent = Buffer.from(b64, "base64").toString("utf8").trim();
+    } catch {
+      cookieContent = "";
+    }
+  } else if (raw) {
+    cookieContent = raw.includes("\\n") ? raw.replace(/\\n/g, "\n") : raw;
+  }
+  if (!cookieContent) return undefined;
+  const cookiePath = path.join(tmpDir, "yt_cookies.txt");
+  await fs.promises.writeFile(cookiePath, cookieContent, { mode: 0o600 });
+  return cookiePath;
+}
+
+export function cleanSongQueryFromVideoTitle(rawTitle: string): { fullQuery: string; primarySong: string } {
+  const parts = String(rawTitle || "")
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+    .split("|")
+    .map((p) =>
+      p
+        .replace(
+          /\b(?:full\s*(?:audio|video|song)|official\s*(?:video|audio|music\s*video|teaser|trailer)|lyrical\s*(?:video)?|with\s*lyrics|4k|hd|8k|1080p|uhd|status|shorts)\b/gi,
+          " "
+        )
+        .replace(/[-–—]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter((p) => p.length >= 2);
+
+  const primarySong = parts[0] || "";
+  const fullQuery = parts.slice(0, 2).join(" ").trim() || primarySong;
+  return { fullQuery, primarySong };
+}
+
 async function runYtDlpDownloadToTempDir(
   youtubeUrl: string,
   tmpDir: string,
@@ -519,7 +585,8 @@ async function runYtDlpDownloadToTempDir(
   format: string,
   extraOptions: Record<string, any>,
   maxSizeMB: number,
-  timeoutMs: number
+  timeoutMs: number,
+  cookiePath?: string
 ): Promise<{ buffer: Buffer; ext: string } | null> {
   const ffmpegLocation = getFfmpegBinaryPath();
   const options: Record<string, any> = {
@@ -533,6 +600,9 @@ async function runYtDlpDownloadToTempDir(
   };
   if (ffmpegLocation) {
     options.ffmpegLocation = ffmpegLocation;
+  }
+  if (cookiePath) {
+    options.cookies = cookiePath;
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -549,9 +619,10 @@ async function runYtDlpDownloadToTempDir(
 
   const entries = await fs.promises.readdir(tmpDir);
   const mediaFiles = entries.filter(
-    (f) => !f.endsWith(".part") && !f.endsWith(".ytdl") && !/\.f\d+\./.test(f)
+    (f) => f !== "yt_cookies.txt" && !f.endsWith(".part") && !f.endsWith(".ytdl") && !/\.f\d+\./.test(f)
   );
-  const chosenFile = mediaFiles[0] || entries.find((f) => !f.endsWith(".part") && !f.endsWith(".ytdl"));
+  const chosenFile =
+    mediaFiles[0] || entries.find((f) => f !== "yt_cookies.txt" && !f.endsWith(".part") && !f.endsWith(".ytdl"));
   if (!chosenFile) return null;
 
   const fullPath = path.join(tmpDir, chosenFile);
@@ -564,9 +635,13 @@ async function runYtDlpDownloadToTempDir(
   return { buffer, ext };
 }
 
-async function clearTempFiles(dir: string): Promise<void> {
+async function clearTempMediaFiles(dir: string): Promise<void> {
   const entries = await fs.promises.readdir(dir).catch(() => []);
-  await Promise.all(entries.map((e) => fs.promises.rm(path.join(dir, e), { force: true }).catch(() => {})));
+  await Promise.all(
+    entries
+      .filter((e) => e !== "yt_cookies.txt")
+      .map((e) => fs.promises.rm(path.join(dir, e), { force: true }).catch(() => {}))
+  );
 }
 
 export async function downloadVideoBuffer(
@@ -616,24 +691,38 @@ export async function downloadVideoBuffer(
         : ["18/best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]"];
 
   try {
+    const cookiePath = await prepareOptionalCookieFile(tmpDir, platform);
+    const clientAttempts: Array<Record<string, any>> =
+      platform === "youtube"
+        ? [{}, { extractorArgs: "youtube:player_client=tv" }, { extractorArgs: "youtube:player_client=mweb,ios" }]
+        : [{}];
+
     let downloaded: { buffer: Buffer; ext: string } | null = null;
     let lastErr: unknown = null;
 
-    for (const fmt of formatPlans) {
-      try {
-        await clearTempFiles(tmpDir);
-        downloaded = await runYtDlpDownloadToTempDir(
-          target.youtubeUrl,
-          tmpDir,
-          fileStem,
-          fmt,
-          { mergeOutputFormat: "mp4" },
-          maxSizeMB,
-          timeoutMs
-        );
-        if (downloaded) break;
-      } catch (err) {
-        lastErr = err;
+    outer: for (const fmt of formatPlans) {
+      for (const clientOpts of clientAttempts) {
+        try {
+          await clearTempMediaFiles(tmpDir);
+          downloaded = await runYtDlpDownloadToTempDir(
+            target.youtubeUrl,
+            tmpDir,
+            fileStem,
+            fmt,
+            { mergeOutputFormat: "mp4", ...clientOpts },
+            maxSizeMB,
+            timeoutMs,
+            cookiePath
+          );
+          if (downloaded) break outer;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err || "");
+          // Only retry alternate player_clients on bot/403/format issues
+          if (!/not a bot|Sign in|403|Forbidden|Requested format is not available|reloaded/i.test(msg)) {
+            break;
+          }
+        }
       }
     }
 
@@ -642,6 +731,10 @@ export async function downloadVideoBuffer(
       const sizeHint = /max-filesize|File is larger/i.test(errMsg)
         ? ` Video size ${maxSizeMB}MB WhatsApp/Telegram bot limit se zyada hai.`
         : "";
+      const ytBotHint =
+        platform === "youtube" && /not a bot|Sign in to confirm|cookies/i.test(errMsg)
+          ? " YouTube ne cloud server IP par bot check lagaya hai. Full MP4 download ke liye Render Env me `YOUTUBE_COOKIES` (ya `YOUTUBE_COOKIES_B64`) set karein — ya song audio ke liye `music` reply karein."
+          : "";
       const privateHint =
         (platform === "instagram" || platform === "facebook") &&
         /login|cookies|private|sign in|authentication|No video formats|There is no video/i.test(errMsg)
@@ -658,7 +751,7 @@ export async function downloadVideoBuffer(
         videoId: target.videoId,
         title: target.title,
         artist: target.artist,
-        message: `⚠️ "${target.title}" ka video download nahi ho paya.${sizeHint}${privateHint}\n${linksLine}`,
+        message: `⚠️ "${target.title}" ka video download nahi ho paya.${sizeHint}${ytBotHint}${privateHint}\n${linksLine}`,
       };
     }
 
@@ -730,29 +823,77 @@ export async function downloadAudioBuffer(
   ];
 
   try {
+    const cookiePath = await prepareOptionalCookieFile(tmpDir, platform);
+    const clientAttempts: Array<Record<string, any>> =
+      platform === "youtube"
+        ? [{}, { extractorArgs: "youtube:player_client=tv" }, { extractorArgs: "youtube:player_client=mweb,ios" }]
+        : [{}];
+
     let downloaded: { buffer: Buffer; ext: string } | null = null;
     let lastErr: unknown = null;
 
-    for (const plan of plans) {
-      try {
-        await clearTempFiles(tmpDir);
-        downloaded = await runYtDlpDownloadToTempDir(
-          target.youtubeUrl,
-          tmpDir,
-          fileStem,
-          plan.format,
-          plan.extra,
-          maxSizeMB,
-          timeoutMs
-        );
-        if (downloaded) break;
-      } catch (err) {
-        lastErr = err;
+    outerAud: for (const plan of plans) {
+      for (const clientOpts of clientAttempts) {
+        try {
+          await clearTempMediaFiles(tmpDir);
+          downloaded = await runYtDlpDownloadToTempDir(
+            target.youtubeUrl,
+            tmpDir,
+            fileStem,
+            plan.format,
+            { ...plan.extra, ...clientOpts },
+            maxSizeMB,
+            timeoutMs,
+            cookiePath
+          );
+          if (downloaded) break outerAud;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err || "");
+          if (!/not a bot|Sign in|403|Forbidden|Requested format is not available|reloaded/i.test(msg)) {
+            break;
+          }
+        }
+      }
+    }
+
+    // Cloud fallback: when YouTube blocks yt-dlp with bot-check/403, try resolving the matching full studio track via JioSaavn!
+    if (!downloaded && platform === "youtube" && target.title && target.title !== "YouTube Video") {
+      const { fullQuery, primarySong } = cleanSongQueryFromVideoTitle(target.title);
+      if (primarySong.length >= 3) {
+        try {
+          const jioRes = await whatsappFeatureEngine.fetchJioSaavnFullSongAudio(fullQuery, primarySong);
+          if (
+            jioRes.audioBuffer &&
+            jioRes.audioBuffer.length > 50_000 &&
+            (!jioRes.songTitle || whatsappFeatureEngine.isLikelySongMatch(jioRes.songTitle, primarySong))
+          ) {
+            const jioSizeMB = Number((jioRes.audioBuffer.byteLength / (1024 * 1024)).toFixed(2));
+            return {
+              success: true,
+              audioBuffer: jioRes.audioBuffer,
+              mimeType: "audio/mp4",
+              youtubeUrl: target.youtubeUrl,
+              spotifyUrl: target.spotifyUrl,
+              videoId: target.videoId,
+              title: jioRes.songTitle || primarySong,
+              artist: jioRes.artist || target.artist,
+              fileSizeMB: jioSizeMB,
+              message: `🎵 *${jioRes.songTitle || primarySong}*${jioRes.artist ? ` — ${jioRes.artist}` : ""}\n📦 *Audio Size:* ${jioSizeMB} MB _(HD Audio Fallback)_\n▶️ *YouTube:* ${target.youtubeUrl}\n🟢 *Spotify:* ${target.spotifyUrl}`,
+            };
+          }
+        } catch {
+          // Proceed to concise failure message
+        }
       }
     }
 
     if (!downloaded) {
       const errMsg = lastErr instanceof Error ? lastErr.message : String(lastErr || "");
+      const botHint =
+        platform === "youtube" && /not a bot|Sign in to confirm|cookies/i.test(errMsg)
+          ? " YouTube ne cloud IP par bot check lagaya hai (Render Env me `YOUTUBE_COOKIES` set karne par direct YT audio chalega)."
+          : ` (${errMsg || "unknown error"})`;
       return {
         success: false,
         youtubeUrl: target.youtubeUrl,
@@ -760,7 +901,7 @@ export async function downloadAudioBuffer(
         videoId: target.videoId,
         title: target.title,
         artist: target.artist,
-        message: `⚠️ "${target.title}" ka audio download nahi ho paya (${errMsg || "unknown error"}).\n▶️ YouTube: ${target.youtubeUrl}`,
+        message: `⚠️ "${target.title}" ka audio download nahi ho paya.${botHint}\n▶️ YouTube: ${target.youtubeUrl}`,
       };
     }
 
@@ -790,6 +931,13 @@ export async function downloadAudioBuffer(
 export function setPendingYouTubeChoice(chatId: string, choice: Omit<PendingYouTubeChoice, "timestamp">): void {
   if (!chatId) return;
   pendingYouTubeChoiceMap.set(chatId, { ...choice, timestamp: Date.now() });
+  if (choice.videoId && choice.youtubeUrl) {
+    if (promptIdToUrlMap.size >= 200) {
+      const oldestKey = promptIdToUrlMap.keys().next().value;
+      if (oldestKey) promptIdToUrlMap.delete(oldestKey);
+    }
+    promptIdToUrlMap.set(choice.videoId, choice.youtubeUrl);
+  }
 }
 
 export function getPendingYouTubeChoice(chatId: string): PendingYouTubeChoice | null {
@@ -888,16 +1036,28 @@ export function buildYouTubeChoicePrompt(meta: {
   youtubeUrl: string;
   title?: string;
   channelName?: string;
+  platform?: SocialMediaPlatform;
 }): string {
-  const titleLine =
-    meta.title && meta.title !== "YouTube Video" ? `📌 *Title:* ${meta.title}\n` : "";
-  const channelLine = meta.channelName ? `👤 *Channel:* ${meta.channelName}\n` : "";
-  return `🎬 *YouTube Link Detected!*
+  const platform = meta.platform || getAllowedMediaPlatform(meta.youtubeUrl) || "youtube";
+  const headerBadge =
+    platform === "instagram"
+      ? "📸 *Instagram Link Detected!*"
+      : platform === "facebook"
+        ? "📘 *Facebook Link Detected!*"
+        : "🎬 *YouTube Link Detected!*";
+  const genericTitles = new Set(["YouTube Video", "Instagram Video", "Instagram Reel / Video", "Facebook Video"]);
+  const titleLine = meta.title && !genericTitles.has(meta.title) ? `📌 *Title:* ${meta.title}\n` : "";
+  const channelLine = meta.channelName ? `👤 *Creator:* ${meta.channelName}\n` : "";
+  const summaryLabel =
+    platform === "youtube"
+      ? "Video ki summary & timestamps bataun"
+      : "Reel/Video ki summary bataun";
+  return `${headerBadge}
 ━━━━━━━━━━━━━━━━━━━━━━
 ${titleLine}${channelLine}🔗 ${meta.youtubeUrl}
 ━━━━━━━━━━━━━━━━━━━━━━
 Kya karoon Boss? Reply karein:
-1️⃣ *Summary* — Video ki summary & timestamps bataun (\`summary\` ya \`1\`)
+1️⃣ *Summary* — ${summaryLabel} (\`summary\` ya \`1\`)
 2️⃣ *Download as Music* — Sirf Audio/MP3 song bhejun (\`music\` ya \`2\`)
 3️⃣ *Download as Video* — Full MP4 video bhejun (\`video\` ya \`3\`)`;
 }
@@ -938,6 +1098,133 @@ export function formatYouTubeSummaryCard(analysis: {
   return card;
 }
 
+async function summarizeSocialMediaVideo(
+  mediaUrl: string,
+  platform: "instagram" | "facebook",
+  chatId: string
+): Promise<string> {
+  const label = platform === "instagram" ? "Instagram" : "Facebook";
+  const badge = platform === "instagram" ? "📸" : "📘";
+
+  let title = "";
+  let uploader = "";
+  let description = "";
+
+  // 1. Try yt-dlp metadata extraction first (captions/description/creator)
+  try {
+    const info: any = await Promise.race([
+      youtubedl(mediaUrl, {
+        dumpSingleJson: true,
+        skipDownload: true,
+        noCheckCertificates: true,
+        noWarnings: true,
+        noPlaylist: true,
+      } as any),
+      new Promise<null>((r) => setTimeout(() => r(null), 12000)),
+    ]);
+    if (info) {
+      title = String(info.title || "").trim();
+      uploader = String(info.uploader || info.channel || info.creator || "").trim();
+      description = String(info.description || "").trim();
+    }
+  } catch {
+    // Fall through to OpenGraph HTML meta extraction
+  }
+
+  // 2. Fallback OpenGraph meta tags on allowlisted IG/FB page
+  if (!description && isAllowedMediaUrl(mediaUrl)) {
+    try {
+      const pageRes = await fetch(mediaUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+          Accept: "text/html",
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (pageRes.ok) {
+        const html = await pageRes.text();
+        const ogTitle =
+          html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i)?.[1] ||
+          "";
+        const ogDesc =
+          html.match(/<meta[^>]+property=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["'](?:og:description|description)["']/i)?.[1] ||
+          "";
+        if (!title && ogTitle) title = ogTitle.trim();
+        if (!description && ogDesc) description = ogDesc.trim();
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // 3. Download short clip/audio for multimodal Gemini analysis when text caption is missing/short
+  let multimodalBuffer: Buffer | null = null;
+  let multimodalMime = "video/mp4";
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (apiKey && description.length < 40) {
+    const vid = await downloadVideoBuffer(mediaUrl, { chatId, maxSizeMB: 15, timeoutMs: 35_000 });
+    if (vid.success && vid.videoBuffer && vid.videoBuffer.byteLength <= 15 * 1024 * 1024) {
+      multimodalBuffer = vid.videoBuffer;
+      multimodalMime = "video/mp4";
+    } else {
+      const aud = await downloadAudioBuffer(mediaUrl, { chatId, maxSizeMB: 15, timeoutMs: 30_000 });
+      if (aud.success && aud.audioBuffer && aud.audioBuffer.byteLength <= 15 * 1024 * 1024) {
+        multimodalBuffer = aud.audioBuffer;
+        multimodalMime = aud.mimeType || "audio/mp4";
+      }
+    }
+  }
+
+  if (apiKey && (description.length >= 15 || title.length >= 15 || multimodalBuffer)) {
+    try {
+      const { GoogleGenAI } = await import("@google/genai");
+      const ai = new GoogleGenAI({ apiKey });
+      const parts: any[] = [];
+      if (multimodalBuffer) {
+        parts.push({
+          inlineData: {
+            mimeType: multimodalMime,
+            data: multimodalBuffer.toString("base64"),
+          },
+        });
+      }
+      parts.push({
+        text: `Summarize this ${label} Reel/Video concisely in clear Hinglish (Hindi + English) for Boss DK.
+Platform: ${label}
+Creator: ${uploader || "Unknown"}
+Title: ${title || "N/A"}
+Caption/Description: ${description || "N/A"}
+
+Format cleanly:
+- **Summary:** (2-4 crisp bullet points/lines explaining what is shown or said in the video)
+- **Key Takeaways / Vibe:** (1-2 actionable points)`,
+      });
+
+      const aiRes = await Promise.race([
+        ai.models.generateContent({
+          model: "gemini-3.5-flash",
+          contents: parts,
+        }),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Summary timeout")), 25_000)),
+      ]);
+      const aiSummary = aiRes.text?.trim();
+      if (aiSummary) {
+        return `${badge} *${label} Summary*\n━━━━━━━━━━━━━━━━━━━━━━\n${uploader ? `👤 *Creator:* ${uploader}\n` : ""}${title ? `📌 *Title:* ${title}\n` : ""}\n${aiSummary}\n\n🔗 ${mediaUrl}\n💡 _Audio ya Video download chahiye to reply karein:_ *"music"* _ya_ *"video"*`;
+      }
+    } catch {
+      // Fall back to plain caption card below
+    }
+  }
+
+  if (title || description) {
+    return `${badge} *${label} Summary*\n━━━━━━━━━━━━━━━━━━━━━━\n${uploader ? `👤 *Creator:* ${uploader}\n` : ""}${title ? `📌 *Title:* ${title}\n` : ""}${description ? `\n📝 *Caption / Details:*\n${description.slice(0, 800)}\n` : ""}\n🔗 ${mediaUrl}\n💡 _Audio ya Video download chahiye to reply karein:_ *"music"* _ya_ *"video"*`;
+  }
+
+  return `⚠️ Is ${label} link ki summary extract nahi ho payi (shayad ye private post hai ya login-walled hai).\n🔗 ${mediaUrl}\n💡 _Video try karne ke liye reply karein:_ *"video"* _ya_ *"music"*`;
+}
+
 export async function executeYouTubeChoiceAction(params: {
   chatId: string;
   action: YouTubeLinkAction;
@@ -946,14 +1233,30 @@ export async function executeYouTubeChoiceAction(params: {
   channels: YouTubeChannelCallbacks;
 }): Promise<void> {
   const { chatId, action, youtubeUrl, channels } = params;
-  const resolvedVideoId = params.videoId || youtubeService.extractVideoId(youtubeUrl) || "";
+  const platform = getAllowedMediaPlatform(youtubeUrl) || "youtube";
+  const resolvedVideoId =
+    platform === "youtube" ? youtubeService.extractVideoId(youtubeUrl) || params.videoId || "" : params.videoId || "";
 
   if (action === "summary") {
+    await channels.sendStatus?.("typing").catch(() => {});
+    if (platform === "instagram" || platform === "facebook") {
+      const label = platform === "instagram" ? "Instagram" : "Facebook";
+      await channels.sendText(
+        `${platform === "instagram" ? "📸" : "📘"} *${label} Reel/Video analyze karke summary bana rahi hoon...* ⚡`
+      );
+      try {
+        const card = await summarizeSocialMediaVideo(youtubeUrl, platform, chatId);
+        await channels.sendText(card);
+      } catch (err: any) {
+        await channels.sendText(`❌ ${label} summary failed: ${err?.message || err}`);
+      }
+      return;
+    }
+
     if (!resolvedVideoId) {
       await channels.sendText("❌ Valid YouTube video ID nahi mila.");
       return;
     }
-    await channels.sendStatus?.("typing").catch(() => {});
     await channels.sendText("🎬 *YouTube Video summary & timestamps nikal rahi hoon...* ⚡");
     try {
       const analysis = await youtubeService.analyzeVideo(resolvedVideoId);
@@ -966,8 +1269,9 @@ export async function executeYouTubeChoiceAction(params: {
   }
 
   if (action === "music") {
+    const label = platform === "instagram" ? "Instagram" : platform === "facebook" ? "Facebook" : "YouTube";
     await channels.sendStatus?.("upload_audio").catch(() => {});
-    await channels.sendText("🎵 *YouTube se audio/music download kar rahi hoon...* ⏳");
+    await channels.sendText(`🎵 *${label} se audio/music download kar rahi hoon...* ⏳`);
     const audRes = await downloadAudioBuffer(youtubeUrl, { chatId });
     if (audRes.success && audRes.audioBuffer) {
       await channels.sendAudio(
@@ -983,8 +1287,9 @@ export async function executeYouTubeChoiceAction(params: {
     return;
   }
 
+  const label = platform === "instagram" ? "Instagram" : platform === "facebook" ? "Facebook" : "YouTube";
   await channels.sendStatus?.("upload_video").catch(() => {});
-  await channels.sendText("🎬 *Full MP4 video download kar rahi hoon...* ⏳ _(10-20 seconds)_");
+  await channels.sendText(`🎬 *${label} Full MP4 video download kar rahi hoon...* ⏳ _(10-20 seconds)_`);
   const vidRes = await downloadVideoBuffer(youtubeUrl, { chatId });
   if (vidRes.success && vidRes.videoBuffer) {
     await channels.sendVideo(vidRes.videoBuffer, vidRes.message);
@@ -1009,98 +1314,57 @@ export async function handleYouTubeLinkInteraction(params: {
 
   const pending = getPendingYouTubeChoice(chatId);
   const quotedYtUrl = extractYouTubeWatchUrl(quotedText);
-  const linkInText = extractYouTubeWatchUrl(trimmed);
+  const detectedLink = extractSocialMediaUrl(trimmed);
 
-  // Case 1A: Instagram or Facebook link -> directly download MP4 video (or audio if explicitly asked)
-  const socialMediaLink = extractInstagramUrl(trimmed) || extractFacebookUrl(trimmed);
-  if (socialMediaLink) {
-    const socialPlatform = getAllowedMediaPlatform(socialMediaLink) || "instagram";
-    const explicitAction = detectExplicitYouTubeAction(trimmed);
-    const label = socialPlatform === "instagram" ? "Instagram" : "Facebook";
-    const actionMode: YouTubeLinkAction = explicitAction === "music" ? "music" : "video";
-
-    setPendingYouTubeChoice(chatId, {
-      videoId: `${socialPlatform}_${Date.now()}`,
-      youtubeUrl: socialMediaLink,
-      title: `${label} Video`,
-      channelName: label,
-    });
-
-    if (actionMode === "music") {
-      await channels.sendStatus?.("upload_audio").catch(() => {});
-      await channels.sendText(`🎵 *${label} se audio/music download kar rahi hoon...* ⏳`);
-      const audRes = await downloadAudioBuffer(socialMediaLink, { chatId });
-      if (audRes.success && audRes.audioBuffer) {
-        await channels.sendAudio(
-          audRes.audioBuffer,
-          audRes.message,
-          audRes.title,
-          audRes.artist,
-          audRes.mimeType
-        );
-      } else {
-        await channels.sendText(audRes.message);
-      }
-      return true;
-    }
-
-    await channels.sendStatus?.("upload_video").catch(() => {});
-    await channels.sendText(`📥 *${label} Video/Reel download kar rahi hoon...* ⏳`);
-    const vidRes = await downloadVideoBuffer(socialMediaLink, { chatId });
-    if (vidRes.success && vidRes.videoBuffer) {
-      await channels.sendVideo(vidRes.videoBuffer, vidRes.message);
-    } else {
-      await channels.sendText(vidRes.message);
-    }
-    return true;
-  }
-
-  // Case 1B: Message contains a YouTube link
-  if (linkInText) {
-    const videoId = youtubeService.extractVideoId(linkInText) || "";
+  // Case 1: Any YouTube, Instagram, or Facebook link -> ask Summary vs Download as Music vs Download as Video (unless explicit action given)
+  if (detectedLink) {
+    const { url: mediaUrl, platform } = detectedLink;
+    const promptKey = buildCompactPromptKey(platform, mediaUrl);
     const explicitAction = detectExplicitYouTubeAction(trimmed);
 
     if (explicitAction) {
       setPendingYouTubeChoice(chatId, {
-        videoId,
-        youtubeUrl: linkInText,
-        title: "YouTube Video",
+        videoId: promptKey,
+        youtubeUrl: mediaUrl,
+        title: platform === "youtube" ? "YouTube Video" : platform === "instagram" ? "Instagram Video" : "Facebook Video",
         channelName: "",
       });
       await executeYouTubeChoiceAction({
         chatId,
         action: explicitAction,
-        youtubeUrl: linkInText,
-        videoId,
+        youtubeUrl: mediaUrl,
+        videoId: promptKey,
         channels,
       });
       return true;
     }
 
-    // Bare link -> fetch quick metadata, save pending choice, ask user!
+    // Bare link -> fetch quick YouTube metadata when available, save pending choice, ask user with 3 options!
     let title = "";
     let channelName = "";
-    try {
-      const meta = await Promise.race([
-        youtubeService.getVideoMetadata(videoId),
-        new Promise<null>((r) => setTimeout(() => r(null), 2000)),
-      ]);
-      if (meta?.title) title = meta.title;
-      if (meta?.authorName) channelName = meta.authorName;
-    } catch {
-      // Non-fatal metadata timeout
+    if (platform === "youtube") {
+      try {
+        const meta = await Promise.race([
+          youtubeService.getVideoMetadata(promptKey),
+          new Promise<null>((r) => setTimeout(() => r(null), 2000)),
+        ]);
+        if (meta?.title) title = meta.title;
+        if (meta?.authorName) channelName = meta.authorName;
+      } catch {
+        // Non-fatal metadata timeout
+      }
     }
 
     const choiceState: PendingYouTubeChoice = {
-      videoId,
-      youtubeUrl: linkInText,
+      videoId: promptKey,
+      youtubeUrl: mediaUrl,
       title,
       channelName,
       timestamp: Date.now(),
     };
     setPendingYouTubeChoice(chatId, choiceState);
 
-    const promptText = buildYouTubeChoicePrompt({ youtubeUrl: linkInText, title, channelName });
+    const promptText = buildYouTubeChoicePrompt({ youtubeUrl: mediaUrl, title, channelName, platform });
     if (channels.sendPromptCard) {
       await channels.sendPromptCard(promptText, choiceState);
     } else {
@@ -1116,7 +1380,7 @@ export async function handleYouTubeLinkInteraction(params: {
     !!quotedSocialUrl ||
     !!(
       quotedText &&
-      /YouTube Link Detected|Summary.*Download as Music.*Download as Video|YouTube Video Intelligence|Instagram Video|Facebook Video/is.test(
+      /YouTube Link Detected|Instagram Link Detected|Facebook Link Detected|Summary.*Download as Music.*Download as Video|YouTube Video Intelligence|Instagram Summary|Facebook Summary|Instagram Video|Facebook Video/is.test(
         quotedText
       )
     );

@@ -524,27 +524,53 @@ OUTPUT FORMAT:
     }
   }
 
+  public isLikelySongMatch(candidateTitle: string, expectedQuery: string): boolean {
+    const clean = (s: string) =>
+      String(s || "")
+        .toLowerCase()
+        .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    const cand = clean(candidateTitle);
+    const exp = clean(expectedQuery);
+    if (!cand || !exp) return false;
+    if (cand.includes(exp) || exp.includes(cand)) return true;
+    const stop = new Set(["song", "songs", "the", "and", "from", "with", "ka", "ki", "ke", "official", "audio", "full", "video"]);
+    const expTokens = exp.split(" ").filter((t) => t.length >= 2 && !stop.has(t));
+    const candTokens = new Set(cand.split(" ").filter((t) => t.length >= 2 && !stop.has(t)));
+    if (expTokens.length === 0) return true;
+    const hits = expTokens.filter((t) => candTokens.has(t)).length;
+    const minRatio = expTokens.length <= 2 ? 0.99 : 0.66;
+    return hits / expTokens.length >= minRatio;
+  }
+
   /**
    * Resolves a direct JioSaavn stream URL + metadata WITHOUT downloading the audio bytes into RAM.
    */
-  public async findJioSaavnStreamUrl(searchTarget: string): Promise<{
+  public async findJioSaavnStreamUrl(
+    searchTarget: string,
+    expectedTitle?: string
+  ): Promise<{
     mediaUrl: string | null;
     songTitle?: string;
     artist?: string;
   }> {
     try {
       const { jioSaavnService } = await import("./jioSaavnService");
-      const res = await jioSaavnService.searchSong(searchTarget, 3);
-      if (res.success && Array.isArray(res.songs)) {
-        for (const song of res.songs) {
-          const bestUrl = song.audio160kbps || song.audio96kbps || song.audio320kbps;
-          if (bestUrl) {
-            return {
-              mediaUrl: bestUrl,
-              songTitle: song.songName,
-              artist: song.artistName,
-            };
-          }
+      const res = await jioSaavnService.searchSong(searchTarget, 15);
+      if (res.success && Array.isArray(res.songs) && res.songs.length > 0) {
+        const ref = expectedTitle || searchTarget;
+        const matchedSong =
+          res.songs.find((s) => this.isLikelySongMatch(s.songName, ref) && (s.audio160kbps || s.audio96kbps || s.audio320kbps)) ||
+          res.songs[0];
+        const bestUrl = matchedSong?.audio160kbps || matchedSong?.audio96kbps || matchedSong?.audio320kbps;
+        if (bestUrl) {
+          return {
+            mediaUrl: bestUrl,
+            songTitle: matchedSong.songName,
+            artist: matchedSong.artistName,
+          };
         }
       }
     } catch (e) {
@@ -553,7 +579,10 @@ OUTPUT FORMAT:
     return { mediaUrl: null };
   }
 
-  public async fetchJioSaavnFullSongAudio(searchTarget: string): Promise<{
+  public async fetchJioSaavnFullSongAudio(
+    searchTarget: string,
+    expectedTitle?: string
+  ): Promise<{
     audioBuffer: Buffer | null;
     mediaUrl: string | null;
     songTitle?: string;
@@ -562,9 +591,14 @@ OUTPUT FORMAT:
     // 1. Prefer verified JioSaavnService (returns decrypted 320/160/96 kbps aac.saavncdn.com streams)
     try {
       const { jioSaavnService } = await import("./jioSaavnService");
-      const res = await jioSaavnService.searchSong(searchTarget, 3);
+      const res = await jioSaavnService.searchSong(searchTarget, 15);
       if (res.success && Array.isArray(res.songs)) {
-        for (const song of res.songs) {
+        const ref = expectedTitle || searchTarget;
+        const ordered = [
+          ...res.songs.filter((s) => this.isLikelySongMatch(s.songName, ref)),
+          ...res.songs.filter((s) => !this.isLikelySongMatch(s.songName, ref)),
+        ];
+        for (const song of ordered) {
           const candidates = [song.audio160kbps, song.audio96kbps, song.audio320kbps].filter(Boolean);
           for (const streamUrl of candidates) {
             try {
@@ -1126,7 +1160,10 @@ ${nextLinksBlock}
   }> {
     const rawClean = (query || "")
       .replace(/^(?:@song|@music|@gaana|\/song|\/music|\/gaana|song:|music:|gaana:)\s*/i, "")
-      .replace(/^(?:friday\s+)?(?:song|gaana|music)\s+(?:dhundo|sunao|chalao|ka\s*link|bhejo|play\s*karo)\s*/i, "")
+      .replace(/^(?:friday\s+)?(?:mujhe\s+)?(?:koi\s+bhi\s+|kio\s+bhi\s+)?(?:song|gaana|gana|music)\s+(?:dhundo|sunao|chalao|ka\s*link|bhejo|play(?:\s*karo)?|lagao|bajao)\s*/i, "")
+      .replace(/\b(?:song|gaana|gana|music)\s+(?:sunao|chalao|play|bajao|bhejo|do|lagao|karo|dhundo)\b/gi, " ")
+      .replace(/\b(?:sunao|chalao|bajao|bhejo|lagao|play\s+karo|karo|kro)\b/gi, " ")
+      .replace(/\s+/g, " ")
       .trim();
 
     if (!rawClean) {
@@ -1305,57 +1342,9 @@ ${playlistLinksBlock}
     let lyricsSnippet = "";
     let appleMusicUrl = "";
     let previewAudioUrl = "";
+    let canonicalAudioQuery = searchClean;
 
-    // Step 1: Query free iTunes API for instantaneous official metadata & Apple Music link & 30s Audio Preview
-    try {
-      const itunesRes = await fetch(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(searchClean)}&media=music&entity=song&limit=1`,
-        { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(3500) }
-      );
-      if (itunesRes.ok) {
-        const itunesData: any = await itunesRes.json();
-        const first = itunesData.results?.[0];
-        if (first) {
-          trackTitle = first.trackName || searchClean;
-          artistName = first.artistName || "Unknown Artist";
-          albumName = first.collectionName || "";
-          releaseYear = first.releaseDate ? first.releaseDate.substring(0, 4) : "";
-          genre = first.primaryGenreName || "Music";
-          appleMusicUrl = first.trackViewUrl || "";
-          previewAudioUrl = first.previewUrl || "";
-        }
-      }
-    } catch (itunesErr) {
-      console.warn("[WhatsAppFeatureEngine] iTunes search warning:", itunesErr);
-    }
-
-    // Step 1B: Always resolve JioSaavn full song (URL-only when skipBufferDownload=true, else Buffer)
-    let audioBuffer: Buffer | null = null;
-    let isFullSongAudio = false;
-    try {
-      if (options?.skipBufferDownload) {
-        const jioStream = await this.findJioSaavnStreamUrl(searchClean);
-        if (jioStream.mediaUrl) {
-          isFullSongAudio = true;
-          previewAudioUrl = jioStream.mediaUrl;
-          if (jioStream.songTitle && (!trackTitle || trackTitle === searchClean)) trackTitle = jioStream.songTitle;
-          if (jioStream.artist && (!artistName || artistName === "Various Artists")) artistName = jioStream.artist;
-        }
-      } else {
-        const jioFull = await this.fetchJioSaavnFullSongAudio(searchClean);
-        if (jioFull.audioBuffer && jioFull.audioBuffer.length > 0) {
-          audioBuffer = jioFull.audioBuffer;
-          isFullSongAudio = true;
-          previewAudioUrl = jioFull.mediaUrl || previewAudioUrl;
-          if (jioFull.songTitle && (!trackTitle || trackTitle === searchClean)) trackTitle = jioFull.songTitle;
-          if (jioFull.artist && (!artistName || artistName === "Various Artists")) artistName = jioFull.artist;
-        }
-      }
-    } catch (saavnErr) {
-      console.warn("[WhatsAppFeatureEngine] JioSaavn audio search warning:", saavnErr);
-    }
-
-    // Step 2: Query Gemini AI for accurate Hindi/Bollywood/Regional song context, lyrics snippet & movie details
+    // Step 1: Identify canonical song title & artist via Gemini FIRST so JioSaavn/iTunes/YouTube all target the exact same track
     const apiKey = process.env.GEMINI_API_KEY;
     if (apiKey) {
       try {
@@ -1376,11 +1365,14 @@ Respond ONLY with valid JSON in this exact structure:
   "searchKeyword": "Canonical Song Name Artist"
 }`;
 
-        const aiRes = await ai.models.generateContent({
-          model: "gemini-3.5-flash",
-          contents: prompt,
-          config: { responseMimeType: "application/json" },
-        });
+        const aiRes = await Promise.race([
+          ai.models.generateContent({
+            model: "gemini-3.5-flash",
+            contents: prompt,
+            config: { responseMimeType: "application/json" },
+          }),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Gemini song id timeout")), 4500)),
+        ]);
 
         const json = JSON.parse(aiRes.text?.trim() || "{}");
         if (json.trackTitle) trackTitle = json.trackTitle;
@@ -1389,9 +1381,70 @@ Respond ONLY with valid JSON in this exact structure:
         if (json.year) releaseYear = json.year;
         if (json.genre) genre = json.genre;
         if (json.lyricsSnippet) lyricsSnippet = json.lyricsSnippet;
+        if (json.searchKeyword) canonicalAudioQuery = json.searchKeyword;
+        else if (trackTitle) canonicalAudioQuery = `${trackTitle} ${artistName !== "Various Artists" ? artistName : ""}`.trim();
       } catch (geminiErr) {
         console.warn("[WhatsAppFeatureEngine] Gemini song identification error:", geminiErr);
       }
+    }
+
+    // Step 2: Always resolve JioSaavn full song using canonical title/query FIRST
+    let audioBuffer: Buffer | null = null;
+    let isFullSongAudio = false;
+    try {
+      const audioQueries = Array.from(
+        new Set([canonicalAudioQuery, trackTitle, searchClean].filter((q) => q && q.length >= 2))
+      );
+      if (options?.skipBufferDownload) {
+        for (const aq of audioQueries) {
+          const jioStream = await this.findJioSaavnStreamUrl(aq, trackTitle);
+          if (jioStream.mediaUrl && (!jioStream.songTitle || this.isLikelySongMatch(jioStream.songTitle, trackTitle))) {
+            isFullSongAudio = true;
+            previewAudioUrl = jioStream.mediaUrl;
+            if (jioStream.songTitle && trackTitle === searchClean) trackTitle = jioStream.songTitle;
+            if (jioStream.artist && artistName === "Various Artists") artistName = jioStream.artist;
+            break;
+          }
+        }
+      } else {
+        for (const aq of audioQueries) {
+          const jioFull = await this.fetchJioSaavnFullSongAudio(aq, trackTitle);
+          if (jioFull.audioBuffer && jioFull.audioBuffer.length > 0 && (!jioFull.songTitle || this.isLikelySongMatch(jioFull.songTitle, trackTitle))) {
+            audioBuffer = jioFull.audioBuffer;
+            isFullSongAudio = true;
+            previewAudioUrl = jioFull.mediaUrl || previewAudioUrl;
+            if (jioFull.songTitle && trackTitle === searchClean) trackTitle = jioFull.songTitle;
+            if (jioFull.artist && artistName === "Various Artists") artistName = jioFull.artist;
+            break;
+          }
+        }
+      }
+    } catch (saavnErr) {
+      console.warn("[WhatsAppFeatureEngine] JioSaavn audio search warning:", saavnErr);
+    }
+
+    // Step 3: Query free iTunes API ONLY for missing metadata or verified 30s fallback preview (never mismatch!)
+    try {
+      const itunesRes = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(canonicalAudioQuery)}&media=music&entity=song&limit=3`,
+        { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(3500) }
+      );
+      if (itunesRes.ok) {
+        const itunesData: any = await itunesRes.json();
+        const results = Array.isArray(itunesData.results) ? itunesData.results : [];
+        const matched = results.find((r: any) => r?.trackName && this.isLikelySongMatch(r.trackName, trackTitle || searchClean));
+        if (matched) {
+          if (trackTitle === searchClean && matched.trackName) trackTitle = matched.trackName;
+          if (artistName === "Various Artists" && matched.artistName) artistName = matched.artistName;
+          if (!albumName && matched.collectionName) albumName = matched.collectionName;
+          if (!releaseYear && matched.releaseDate) releaseYear = matched.releaseDate.substring(0, 4);
+          if (matched.primaryGenreName) genre = matched.primaryGenreName;
+          if (matched.trackViewUrl) appleMusicUrl = matched.trackViewUrl;
+          if (!previewAudioUrl && matched.previewUrl) previewAudioUrl = matched.previewUrl;
+        }
+      }
+    } catch (itunesErr) {
+      console.warn("[WhatsAppFeatureEngine] iTunes search warning:", itunesErr);
     }
 
     // Step 3: Platform Intent Detection (YouTube is DEFAULT Priority)

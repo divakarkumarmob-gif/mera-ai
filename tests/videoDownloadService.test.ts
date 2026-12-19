@@ -16,6 +16,8 @@ import {
   handleYouTubeLinkInteraction,
   clearPendingYouTubeChoice,
   getPendingYouTubeChoice,
+  cleanSongQueryFromVideoTitle,
+  resolvePromptCallbackUrl,
 } from "../src/services/videoDownloadService";
 import { youtubeService } from "../src/services/youtubeService";
 import { youtubeMusicService } from "../src/services/youtubeMusicService";
@@ -335,5 +337,132 @@ describe("Video Download Service & Music Platform Links", () => {
     const fbTarget = await resolveVideoTarget("https://www.facebook.com/share/r/12345abc/");
     expect(fbTarget.target?.platform).toBe("facebook");
     expect(fbTarget.target?.youtubeUrl).toBe("https://www.facebook.com/share/r/12345abc/");
+  });
+
+  it("cleans noisy YouTube video titles for JioSaavn audio fallback and prevents wrong iTunes overwrite", async () => {
+    const cleaned = cleanSongQueryFromVideoTitle(
+      "Teri Mitti - Full Audio | Kesari | Akshay Kumar & Parineeti Chopra | Arko | B Praak| Manoj Muntashir"
+    );
+    expect(cleaned.primarySong).toBe("Teri Mitti");
+    expect(cleaned.fullQuery).toBe("Teri Mitti Kesari");
+
+    // Simulate iTunes returning a wrong track while JioSaavn returns the exact requested song
+    vi.spyOn(jioSaavnService, "searchSong").mockResolvedValue({
+      success: true,
+      query: "Tere Naam",
+      count: 1,
+      songs: [
+        {
+          id: "tn_exact",
+          songName: "Tere Naam",
+          albumName: "Tere Naam",
+          artistName: "Udit Narayan, Alka Yagnik",
+          albumArt500: "",
+          albumArt150: "",
+          audio320kbps: "https://aac.saavncdn.com/473/9f426a097d7ea98fa7f5aeb243a5c613_320.mp4",
+          audio160kbps: "https://aac.saavncdn.com/473/9f426a097d7ea98fa7f5aeb243a5c613_160.mp4",
+          audio96kbps: "https://aac.saavncdn.com/473/9f426a097d7ea98fa7f5aeb243a5c613_96.mp4",
+          hasLyrics: false,
+        },
+      ],
+      message: "ok",
+    });
+
+    vi.spyOn(youtubeMusicService, "searchTracks").mockResolvedValue({
+      success: true,
+      query: "Tere Naam",
+      results: [],
+      topTrack: {
+        songName: "Tere Naam",
+        artistName: "Udit Narayan",
+        albumName: "",
+        duration: "4:20",
+        durationSeconds: 260,
+        videoId: "M5bSNRks9as",
+        thumbnailUrl: "",
+        youtubeUrl: "https://www.youtube.com/watch?v=M5bSNRks9as",
+        youtubeMusicUrl: "https://music.youtube.com/watch?v=M5bSNRks9as",
+        streamUrl: "",
+        audioUrl: "",
+      },
+      message: "ok",
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("itunes.apple.com")) {
+        return new Response(
+          JSON.stringify({
+            results: [{ trackName: "Tere Bina", artistName: "Other", previewUrl: "https://wrong.example/terebina.m4a" }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("", { status: 404 });
+    }) as any;
+
+    const res = await whatsappFeatureEngine.searchMusicWithLyrics("Tere Naam song sunao", "Boss", "c_fix", {
+      skipBufferDownload: true,
+    });
+    expect(res.trackTitle).toBe("Tere Naam");
+    expect(res.previewAudioUrl).toContain("9f426a097d7ea98fa7f5aeb243a5c613");
+    expect(res.previewAudioUrl).not.toContain("wrong.example");
+  });
+
+  it("prompts all 3 choices (Summary, Download as Music, Download as Video) for bare Instagram and Facebook links", async () => {
+    // Instagram bare link
+    const igChat = "ig_prompt_chat";
+    clearPendingYouTubeChoice(igChat);
+    const igPrompts: string[] = [];
+    let igMeta: any = null;
+
+    const igHandled = await handleYouTubeLinkInteraction({
+      chatId: igChat,
+      text: "https://www.instagram.com/reel/C8xyz123/",
+      channels: {
+        sendText: async (t) => { igPrompts.push(t); },
+        sendAudio: async () => {},
+        sendVideo: async () => {},
+        sendPromptCard: async (t, meta) => {
+          igPrompts.push(t);
+          igMeta = meta;
+        },
+      },
+    });
+
+    expect(igHandled).toBe(true);
+    expect(igPrompts[0]).toContain("Instagram Link Detected");
+    expect(igPrompts[0]).toContain("Summary");
+    expect(igPrompts[0]).toContain("Download as Music");
+    expect(igPrompts[0]).toContain("Download as Video");
+    expect(Buffer.byteLength(`yt_choice:summary:${igMeta.videoId}`)).toBeLessThanOrEqual(64);
+    expect(resolvePromptCallbackUrl(igChat, igMeta.videoId)).toBe("https://www.instagram.com/reel/C8xyz123/");
+
+    // Facebook bare link
+    const fbChat = "fb_prompt_chat";
+    clearPendingYouTubeChoice(fbChat);
+    const fbPrompts: string[] = [];
+    let fbMeta: any = null;
+
+    const fbHandled = await handleYouTubeLinkInteraction({
+      chatId: fbChat,
+      text: "https://fb.watch/s0m3ReEl/",
+      channels: {
+        sendText: async (t) => { fbPrompts.push(t); },
+        sendAudio: async () => {},
+        sendVideo: async () => {},
+        sendPromptCard: async (t, meta) => {
+          fbPrompts.push(t);
+          fbMeta = meta;
+        },
+      },
+    });
+
+    expect(fbHandled).toBe(true);
+    expect(fbPrompts[0]).toContain("Facebook Link Detected");
+    expect(fbPrompts[0]).toContain("Summary");
+    expect(fbPrompts[0]).toContain("Download as Music");
+    expect(fbPrompts[0]).toContain("Download as Video");
+    expect(Buffer.byteLength(`yt_choice:video:${fbMeta.videoId}`)).toBeLessThanOrEqual(64);
+    expect(resolvePromptCallbackUrl(fbChat, fbMeta.videoId)).toBe("https://fb.watch/s0m3ReEl/");
   });
 });

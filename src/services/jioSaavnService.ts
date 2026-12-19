@@ -106,8 +106,14 @@ class JioSaavnService {
     const ACTORS = ["aamir khan", "amir khan", "aamir", "amir", "salman khan", "salman", "shah rukh khan", "shahrukh khan", "shah rukh", "shahrukh", "srk", "akshay kumar", "akshay", "ranbir kapoor", "ranbir", "hrithik roshan", "hrithik", "govinda", "amitabh bachchan", "amitabh", "ajay devgn", "ajay", "emraan hashmi", "emraan", "kartik aaryan", "kartik"];
     const SINGERS = ["arijit singh", "arijit", "arjit", "udit narayan", "udit", "sonu nigam", "sonu", "shreya ghoshal", "shreya", "kishore kumar", "kishore", "lata mangeshkar", "lata", "mohammed rafi", "rafi", "alka yagnik", "alka", "kk", "diljit dosanjh", "diljit", "badshah", "honey singh", "honey", "pritam", "ar rahman", "rahman", "anirudh", "jubin nautiyal", "jubin", "atif aslam", "atif", "darshan raval", "sidhu moose wala"];
 
-    // Strip entity tokens → isolate the pure title portion of the query
-    let titleQuery = q;
+    // Strip entity & command filler tokens -> isolate the pure title portion of the query
+    let titleQuery = q
+      .replace(
+        /\b(?:song|songs|gaana|gana|gane|music|track|play|karo|kro|kardo|sunao|chalao|lagao|bajao|bhejo|dhundo|search|find|do|chahiye|please|pls|bhai|yaar|friday|mujhe|aunga|aaunga|mp3)\b/gi,
+        " "
+      )
+      .replace(/\s+/g, " ")
+      .trim();
     for (const a of ACTORS) titleQuery = titleQuery.replace(new RegExp(`\\b${a}\\b`, "gi"), "");
     for (const s of SINGERS) titleQuery = titleQuery.replace(new RegExp(`\\b${s}\\b`, "gi"), "");
     titleQuery = titleQuery.replace(/\s+/g, " ").trim();
@@ -167,9 +173,16 @@ class JioSaavnService {
       score += 100;
     }
 
-    // 6. Penalize karaoke / instrumental unless explicitly searched
+    // 6. Penalize karaoke / instrumental / remix / lofi / compilation unless explicitly searched
     if (!q.includes("instrumental") && title.includes("instrumental")) score -= 250;
     if (!q.includes("karaoke") && title.includes("karaoke")) score -= 350;
+    if (!/\b(lofi|lo-fi|slowed|reverb|remix|flip|mashup|unplugged|cover)\b/.test(q)) {
+      if (/\b(lofi|lo-fi|slowed|reverb|remix|flip|mashup|unplugged|cover)\b/.test(title)) score -= 220;
+      if (/\b(lofi|lo-fi|slowed|reverb|remix|flip|mashup)\b/.test(album)) score -= 180;
+    }
+    if (/\b(special\s*20\d\d|all\s*time\s*best|collection|non[\s-]*stop|jukebox)\b/.test(album)) {
+      score -= 120;
+    }
 
     return score;
   }
@@ -206,16 +219,20 @@ class JioSaavnService {
 
     // 1. Primary: search.getResults (Deep catalog search with full metadata)
     try {
-      // Build candidate search queries (original + cleaned core phrase)
-      const queriesToTry = [effectiveQuery];
+      // Build candidate search queries (cleaned core phrase FIRST if different, then original)
+      const queriesToTry: string[] = [];
       const stripped = effectiveQuery
         .replace(/,\s*/g, " ")
-        .replace(/\b(aunga|aaunga|chalao|sunao|bajao|gana|gaana|song|mp3|bhejo|play)\b/gi, "")
+        .replace(
+          /\b(?:song|songs|gaana|gana|gane|music|track|play|karo|kro|kardo|sunao|chalao|lagao|bajao|bhejo|dhundo|search|find|do|chahiye|please|pls|bhai|yaar|friday|mujhe|aunga|aaunga|mp3)\b/gi,
+          " "
+        )
         .replace(/\s+/g, " ")
         .trim();
-      if (stripped && stripped.toLowerCase() !== effectiveQuery.toLowerCase() && stripped.length >= 3) {
+      if (stripped && stripped.toLowerCase() !== effectiveQuery.toLowerCase() && stripped.length >= 2) {
         queriesToTry.push(stripped);
       }
+      queriesToTry.push(effectiveQuery);
 
       const songMap = new Map<string, JioSaavnSong>();
 

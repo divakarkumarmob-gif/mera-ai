@@ -4631,17 +4631,18 @@ INSTRUCTIONS:
     try {
       await this.callApi("answerCallbackQuery", { callback_query_id: query.id });
 
-      // 0. YouTube Link Choice Inline Buttons ("yt_choice:summary|music|video:<videoId>")
+      // 0. Social Media Link Choice Inline Buttons ("yt_choice:summary|music|video:<promptKey>")
       if (data.startsWith("yt_choice:")) {
-        const [, actionRaw, videoId] = data.split(":");
+        const [, actionRaw, promptKey] = data.split(":");
         const action = actionRaw === "summary" || actionRaw === "music" || actionRaw === "video" ? actionRaw : null;
-        if (action && videoId && chatId) {
-          const { executeYouTubeChoiceAction } = await import("./videoDownloadService");
+        if (action && promptKey && chatId) {
+          const { executeYouTubeChoiceAction, resolvePromptCallbackUrl } = await import("./videoDownloadService");
+          const resolvedUrl = resolvePromptCallbackUrl(String(chatId), promptKey);
           await executeYouTubeChoiceAction({
             chatId: String(chatId),
             action,
-            videoId,
-            youtubeUrl: `https://www.youtube.com/watch?v=${videoId}`,
+            videoId: promptKey,
+            youtubeUrl: resolvedUrl,
             channels: {
               sendStatus: async (kind) => {
                 const act = kind === "typing" ? "typing" : kind === "upload_audio" ? "upload_voice" : "upload_video";
