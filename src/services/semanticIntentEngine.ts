@@ -8,7 +8,9 @@ export interface SemanticToolExecutionContext {
   isOwner?: boolean;
   messageKey?: any;
   sendVoiceFn?: (target: string, audio: Buffer, key?: any, mimetype?: string) => Promise<any>;
+  sendAudioFn?: (target: string, audio: Buffer | string, caption?: string, title?: string, artist?: string) => Promise<any>;
   sendPhotoFn?: (target: string, imageSource: string | Buffer, caption?: string, key?: any) => Promise<any>;
+  sendVideoFn?: (target: string, videoSource: Buffer | string, caption?: string, key?: any) => Promise<any>;
   sendDocumentFn?: (target: string, doc: Buffer, fileName: string, caption?: string) => Promise<any>;
 }
 
@@ -333,6 +335,25 @@ export class SemanticIntentEngine {
         parameters: {
           type: "OBJECT",
           properties: {},
+          required: [],
+        },
+      },
+      {
+        name: "download_youtube_video",
+        description:
+          "Download the full MP4 video OR audio/music (MP3/M4A) from a song or YouTube/Spotify link and send it in chat. Call this whenever Boss says 'download', 'download as video', 'download as music', 'music download', 'audio download', 'video download', or picks video/music after sending a YouTube link.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            queryOrUrl: {
+              type: "STRING",
+              description: "YouTube URL, Spotify URL, or song/video name. Leave empty if referring to the last song or pending YouTube link.",
+            },
+            mode: {
+              type: "STRING",
+              description: "'video' for full MP4 video (default) or 'audio' for audio/music-only download.",
+            },
+          },
           required: [],
         },
       },
@@ -1174,20 +1195,128 @@ export class SemanticIntentEngine {
     try {
       if (toolName === "search_or_play_music") {
         const { whatsappFeatureEngine } = await import("./whatsappFeatureEngine");
-        const songRes = await whatsappFeatureEngine.searchMusicWithLyrics(args.songQuery, ctx.senderName, String(ctx.chatId));
-        if (songRes.audioBuffer && ctx.sendVoiceFn) {
+        const isTelegramUrlFirst = ctx.channel === "telegram" && Boolean(ctx.sendAudioFn);
+        const songRes = await whatsappFeatureEngine.searchMusicWithLyrics(
+          args.songQuery,
+          ctx.senderName,
+          String(ctx.chatId),
+          { skipBufferDownload: isTelegramUrlFirst }
+        );
+        let audioSent = false;
+
+        if (ctx.sendAudioFn) {
+          const caption = `🎵 *${songRes.trackTitle}* — _${songRes.artistName}_`;
+          // 1. Try direct URL first on Telegram (zero server RAM/disk download!)
+          if (songRes.previewAudioUrl) {
+            try {
+              const urlRes = await ctx.sendAudioFn(
+                String(ctx.chatId),
+                songRes.previewAudioUrl,
+                songRes.trackTitle,
+                caption,
+                songRes.artistName
+              );
+              audioSent = urlRes?.success !== false;
+            } catch {}
+          }
+          // 2. Fallback to Buffer only if direct URL failed
+          if (!audioSent) {
+            let buf = songRes.audioBuffer || null;
+            if (!buf && songRes.previewAudioUrl) {
+              try {
+                const r = await fetch(songRes.previewAudioUrl, { signal: AbortSignal.timeout(12000) });
+                if (r.ok) buf = Buffer.from(await r.arrayBuffer());
+              } catch {}
+            }
+            if (buf) {
+              try {
+                const bufRes = await ctx.sendAudioFn(
+                  String(ctx.chatId),
+                  buf,
+                  songRes.trackTitle,
+                  caption,
+                  songRes.artistName
+                );
+                audioSent = bufRes?.success !== false;
+              } catch (aErr) {
+                console.warn("[SemanticIntentEngine] Failed to send song buffer via sendAudioFn:", aErr);
+              }
+            }
+          }
+        } else if (songRes.audioBuffer && ctx.sendVoiceFn) {
           try {
-            await ctx.sendVoiceFn(String(ctx.chatId), songRes.audioBuffer, ctx.messageKey, "audio/mp4");
+            const sendRes = await ctx.sendVoiceFn(String(ctx.chatId), songRes.audioBuffer, ctx.messageKey, "audio/mp4");
+            audioSent = sendRes?.success !== false;
           } catch (vErr) {
-            console.warn("[SemanticIntentEngine] Failed to send preview audio:", vErr);
+            console.warn("[SemanticIntentEngine] Failed to send song audio:", vErr);
           }
         }
+
         return {
           success: true,
+          audioSent,
           trackTitle: songRes.trackTitle,
           artist: songRes.artistName,
+          ytUrl: songRes.ytUrl,
+          spotifyUrl: songRes.spotifyUrl,
           card: songRes.replyText,
-          message: `Song preview for "${songRes.trackTitle}" prepared and dispatched.`,
+          message: audioSent
+            ? `Audio for "${songRes.trackTitle}" ALREADY SENT! Also share YouTube (${songRes.ytUrl}) and Spotify (${songRes.spotifyUrl}) links and tell Boss they can reply "download" for full MP4 video.`
+            : `Audio file nahi mil saka; Boss ko "${songRes.trackTitle}" ka YouTube (${songRes.ytUrl}) aur Spotify (${songRes.spotifyUrl}) link bhej dein (reply "download" for full video).`,
+        };
+      }
+
+      if (toolName === "download_youtube_video") {
+        const { downloadAudioBuffer, downloadVideoBuffer } = await import("./videoDownloadService");
+        const mode = String(args?.mode || "").toLowerCase() === "audio" ? "audio" : "video";
+        if (mode === "audio") {
+          const audRes = await downloadAudioBuffer(String(args?.queryOrUrl || ""), {
+            chatId: String(ctx.chatId),
+          });
+          if (audRes.success && audRes.audioBuffer) {
+            if (ctx.sendAudioFn) {
+              await ctx.sendAudioFn(
+                String(ctx.chatId),
+                audRes.audioBuffer,
+                audRes.title || "YouTube Audio",
+                audRes.message,
+                audRes.artist
+              );
+            } else if (ctx.sendVoiceFn) {
+              await ctx.sendVoiceFn(String(ctx.chatId), audRes.audioBuffer, ctx.messageKey, audRes.mimeType || "audio/mp4");
+            }
+            return {
+              success: true,
+              audioSent: true,
+              title: audRes.title,
+              ytUrl: audRes.youtubeUrl,
+              fileSizeMB: audRes.fileSizeMB,
+              message: audRes.message,
+            };
+          }
+          return { success: false, audioSent: false, error: audRes.message, message: audRes.message };
+        }
+        const dlRes = await downloadVideoBuffer(String(args?.queryOrUrl || ""), {
+          chatId: String(ctx.chatId),
+        });
+        if (dlRes.success && dlRes.videoBuffer && ctx.sendVideoFn) {
+          const caption = `🎬 *${dlRes.title || "Video"}*${dlRes.artist ? ` — ${dlRes.artist}` : ""} (${dlRes.fileSizeMB} MB)`;
+          await ctx.sendVideoFn(String(ctx.chatId), dlRes.videoBuffer, caption, ctx.messageKey);
+          return {
+            success: true,
+            videoSent: true,
+            title: dlRes.title,
+            ytUrl: dlRes.youtubeUrl,
+            spotifyUrl: dlRes.spotifyUrl,
+            fileSizeMB: dlRes.fileSizeMB,
+            message: dlRes.message,
+          };
+        }
+        return {
+          success: false,
+          videoSent: false,
+          error: dlRes.message,
+          message: dlRes.message,
         };
       }
 
@@ -1195,7 +1324,15 @@ export class SemanticIntentEngine {
         const { whatsappFeatureEngine } = await import("./whatsappFeatureEngine");
         const nextRes = await whatsappFeatureEngine.handleNextSongInPlaylist(String(ctx.chatId), ctx.senderName);
         if (nextRes.handled && nextRes.replyText) {
-          if (nextRes.audioBuffer && ctx.sendVoiceFn) {
+          if (nextRes.audioBuffer && ctx.sendAudioFn) {
+            await ctx.sendAudioFn(
+              String(ctx.chatId),
+              nextRes.audioBuffer,
+              nextRes.replyText,
+              nextRes.currentSong?.title,
+              nextRes.currentSong?.artist
+            ).catch(() => {});
+          } else if (nextRes.audioBuffer && ctx.sendVoiceFn) {
             try {
               await ctx.sendVoiceFn(String(ctx.chatId), nextRes.audioBuffer, ctx.messageKey, "audio/mp4");
             } catch {}

@@ -2,6 +2,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { DEFAULT_GEMINI_MODEL_CHAIN, geminiKeyPoolService } from "./geminiKeyPoolService";
 import { dialogueStateTrackerService } from "./dialogueStateTrackerService";
 import { buildGeminiChatHistory } from "../utils/geminiHistoryHelper";
+import { parseVideoDownloadCommand, parseYouTubeChoiceFollowUp } from "./videoDownloadService";
 
 export interface ClassifiedIntent {
   action: string;
@@ -85,6 +86,16 @@ const INTENT_FUNCTION_DECLARATIONS = [
         songQuery: { type: Type.STRING, description: "Song name, artist, or genre to search" }
       },
       required: ["songQuery"]
+    }
+  },
+  {
+    name: "download_youtube_video",
+    description: "Download full MP4 video of the last song, a YouTube link, or a named song/video when user says 'download', 'video download', or 'download <song/url>'.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        queryOrUrl: { type: Type.STRING, description: "YouTube/Spotify URL or song name (optional for last song follow-up)" }
+      }
     }
   },
   {
@@ -788,11 +799,38 @@ Be decisive. One function call per classification.`;
       };
     }
 
+    // 2.9 Video / Audio Download Intent
+    const audCheck = parseYouTubeChoiceFollowUp(userText, false);
+    if (audCheck?.action === "music") {
+      return {
+        action: "download_youtube_video",
+        confidence: 0.9,
+        parameters: { queryOrUrl: audCheck.explicitTarget || "", mode: "audio" },
+        reasoning: "Fallback offline regex match for audio/music download intent",
+        originalText: userText
+      };
+    }
+
+    const dlCheck = parseVideoDownloadCommand(userText);
+    if (dlCheck.matched) {
+      return {
+        action: "download_youtube_video",
+        confidence: 0.9,
+        parameters: { queryOrUrl: dlCheck.queryOrUrl || "" },
+        reasoning: "Fallback offline regex match for video download intent",
+        originalText: userText
+      };
+    }
+
     // 3. Music / Songs Intent
-    if (/\b(?:gaana|gana|song|music)\s*(?:bajao|play|chalu|lagao|sunao)\b/i.test(clean) || /\b(?:play|bajao)\s+(?:song|music|gaana)\b/i.test(clean) || /^(?:play|gaana)\s+(.+)/i.test(clean)) {
+    if (
+      /\b(?:gaana|gana|song|music)\s*(?:bajao|play|chalu|lagao|sunao|bhejo|do|dikhao|send)\b/i.test(clean) ||
+      /\b(?:play|bajao|sunao|bhejo|chalao)\s+(?:song|music|gaana|gana)\b/i.test(clean) ||
+      /^(?:play|gaana|gana|song)\s+(.+)/i.test(clean)
+    ) {
       const songQuery = userText
-        .replace(/^(?:play|gaana\s*bajao|song\s*play\s*karo|music\s*chalu\s*karo|gaana\s*lagao|suno|sunao)\s*/i, "")
-        .replace(/\s*(?:ka\s*gaana|ka\s*song|song|gaana|bajao|chalu\s*karo|play\s*karo)$/i, "")
+        .replace(/^(?:play|gaana\s*(?:bajao|sunao|bhejo|do)|gana\s*(?:bajao|sunao|bhejo|do)|song\s*(?:play\s*karo|sunao|bhejo|do)|music\s*chalu\s*karo|gaana\s*lagao|suno|sunao)\s*/i, "")
+        .replace(/\s*(?:ka\s*gaana|ka\s*gana|ka\s*song|song|gaana|gana|bajao|sunao|bhejo|do|chalu\s*karo|play\s*karo)$/i, "")
         .trim();
       return {
         action: "play_music",

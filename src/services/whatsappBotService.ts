@@ -2351,6 +2351,65 @@ class WhatsAppBotService {
       console.warn("[WhatsAppBot] Website scan fast-path failed:", scanErr?.message || scanErr);
     }
 
+    // ── YOUTUBE LINK MENU (Summary vs Download as Music vs Download as Video) + FOLLOW-UP ──
+    try {
+      const { handleYouTubeLinkInteraction } = await import("./videoDownloadService");
+      const ytHandled = await handleYouTubeLinkInteraction({
+        chatId: replyJid,
+        text: rawText,
+        quotedText: quotedMessage?.text,
+        channels: {
+          sendStatus: async (kind) => {
+            if (!this.sock) return;
+            const presence = kind === "typing" ? "composing" : "recording";
+            await this.sock.sendPresenceUpdate(presence, replyJid).catch(() => {});
+          },
+          sendText: (msgText) => this.sendHumanLikeMessage(replyJid, msgText, rawText, messageKey),
+          sendAudio: async (audioBuffer, caption) => {
+            if (this.sock) {
+              await this.sock.sendMessage(replyJid, {
+                audio: audioBuffer,
+                mimetype: "audio/mp4",
+                ptt: false,
+              });
+            }
+            await this.sendHumanLikeMessage(replyJid, caption, rawText, messageKey);
+          },
+          sendVideo: (videoBuffer, caption) =>
+            this.sendVideoMessage(replyJid, videoBuffer, caption, messageKey),
+        },
+      });
+      if (ytHandled) return;
+    } catch (ytMenuErr: any) {
+      console.warn("[WhatsAppBot] YouTube interactive handler error:", ytMenuErr?.message || ytMenuErr);
+    }
+
+    // ── FULL VIDEO DOWNLOAD FAST-PATH ("download", "video download", "download <url/song>") ──
+    try {
+      const { parseVideoDownloadCommand, downloadVideoBuffer } = await import("./videoDownloadService");
+      const dlCmd = parseVideoDownloadCommand(rawText, quotedMessage?.text);
+      if (dlCmd.matched) {
+        await this.sendHumanLikeMessage(
+          replyJid,
+          "🎬 *Full video download kar rahi hoon Boss...* ⏳_(10-20 seconds)_",
+          rawText,
+          messageKey
+        );
+        const dlRes = await downloadVideoBuffer(dlCmd.queryOrUrl, {
+          chatId: replyJid,
+          quotedText: quotedMessage?.text,
+        });
+        if (dlRes.success && dlRes.videoBuffer) {
+          await this.sendVideoMessage(replyJid, dlRes.videoBuffer, dlRes.message, messageKey);
+        } else {
+          await this.sendHumanLikeMessage(replyJid, dlRes.message, rawText, messageKey);
+        }
+        return;
+      }
+    } catch (dlErr: any) {
+      console.warn("[WhatsAppBot] Video download fast-path error:", dlErr?.message || dlErr);
+    }
+
     // 0. Quoted Swipe-to-Reply Media / Document / Photo Summary Engine (Priority Interceptor for Quoted Media)
     if (quotedMessage && quotedMessage.isReply) {
       try {
@@ -3748,9 +3807,47 @@ class WhatsAppBotService {
           const musicRes = await whatsappFeatureEngine.searchMusicWithLyrics(parameters.songQuery, senderName, replyJid);
           if (musicRes.audioBuffer && this.sock) {
             await this.sock.sendMessage(replyJid, { audio: musicRes.audioBuffer, mimetype: "audio/mp4", ptt: false });
+          } else if (musicRes.previewAudioUrl && this.sock) {
+            await this.sock.sendMessage(replyJid, { audio: { url: musicRes.previewAudioUrl }, mimetype: "audio/mp4", ptt: false });
           }
           await this.sendHumanLikeMessage(replyJid, musicRes.replyText || "🎵 Music baj raha hai!", rawText, messageKey);
           return { handled: true, replyText: musicRes.replyText };
+        }
+
+        case "download_youtube_video": {
+          const { downloadAudioBuffer, downloadVideoBuffer } = await import("./videoDownloadService");
+          const isAudio = String(parameters.mode || "").toLowerCase() === "audio";
+          if (isAudio) {
+            await this.sendHumanLikeMessage(replyJid, "🎵 *YouTube se audio/music download kar rahi hoon...* ⏳", rawText, messageKey);
+            const audRes = await downloadAudioBuffer(String(parameters.queryOrUrl || ""), {
+              chatId: replyJid,
+              quotedText: quotedMessage?.text,
+            });
+            if (audRes.success && audRes.audioBuffer) {
+              if (this.sock) {
+                await this.sock.sendMessage(replyJid, {
+                  audio: audRes.audioBuffer,
+                  mimetype: audRes.mimeType || "audio/mp4",
+                  ptt: false,
+                });
+              }
+              await this.sendHumanLikeMessage(replyJid, audRes.message, rawText, messageKey);
+            } else {
+              await this.sendHumanLikeMessage(replyJid, audRes.message, rawText, messageKey);
+            }
+            return { handled: true, replyText: audRes.message };
+          }
+          await this.sendHumanLikeMessage(replyJid, "🎬 *Full video download kar rahi hoon Boss...* ⏳", rawText, messageKey);
+          const dlRes = await downloadVideoBuffer(String(parameters.queryOrUrl || ""), {
+            chatId: replyJid,
+            quotedText: quotedMessage?.text,
+          });
+          if (dlRes.success && dlRes.videoBuffer) {
+            await this.sendVideoMessage(replyJid, dlRes.videoBuffer, dlRes.message, messageKey);
+          } else {
+            await this.sendHumanLikeMessage(replyJid, dlRes.message, rawText, messageKey);
+          }
+          return { handled: true, replyText: dlRes.message };
         }
 
         case "get_weather": {

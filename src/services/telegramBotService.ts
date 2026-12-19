@@ -1268,6 +1268,56 @@ class TelegramBotService {
   /**
    * Sends an Audio file (.mp3) or preview to a Telegram chat.
    */
+  private async sendMusicResultToTelegram(
+    chatId: number | string,
+    musicRes: {
+      replyText: string;
+      trackTitle: string;
+      artistName: string;
+      previewAudioUrl?: string;
+      audioBuffer?: Buffer | null;
+    }
+  ): Promise<void> {
+    let sent = false;
+    if (musicRes.previewAudioUrl) {
+      const urlRes = await this.sendAudio(
+        chatId,
+        musicRes.previewAudioUrl,
+        musicRes.trackTitle,
+        musicRes.replyText,
+        musicRes.artistName
+      );
+      sent = urlRes.success;
+      if (!sent) {
+        try {
+          const r = await fetch(musicRes.previewAudioUrl, { signal: AbortSignal.timeout(12000) });
+          if (r.ok) {
+            const bufRes = await this.sendAudio(
+              chatId,
+              Buffer.from(await r.arrayBuffer()),
+              musicRes.trackTitle,
+              musicRes.replyText,
+              musicRes.artistName
+            );
+            sent = bufRes.success;
+          }
+        } catch {}
+      }
+    } else if (musicRes.audioBuffer) {
+      const bufRes = await this.sendAudio(
+        chatId,
+        musicRes.audioBuffer,
+        musicRes.trackTitle,
+        musicRes.replyText,
+        musicRes.artistName
+      );
+      sent = bufRes.success;
+    }
+    if (!sent) {
+      await this.sendMessage(chatId, musicRes.replyText || "🎵 Music baj raha hai!");
+    }
+  }
+
   public async sendAudio(
     chatId: number | string,
     audio: Buffer | string,
@@ -2581,13 +2631,18 @@ ${workflowsContext}\n${trainingContext}\n${bossStyleContext}`,
                   sendVoiceFn: async (_t, audio) => {
                     await this.sendVoice(Number(chatId), audio);
                   },
+                  sendAudioFn: async (_t, audio, title, cap, artist) =>
+                    this.sendAudio(Number(chatId), audio, title, cap, artist),
                   sendPhotoFn: async (_t, img, cap) => {
                     await this.sendPhoto(Number(chatId), img, cap);
+                  },
+                  sendVideoFn: async (target, video, cap) => {
+                    await this.sendVideo(Number(target || chatId), video, cap);
                   },
                   sendDocumentFn: async (target, doc, fileName, cap) =>
                     this.sendDocument(Number(target || chatId), doc, fileName, cap),
                 }),
-                15000
+                call.name === "download_youtube_video" ? 75000 : 25000
               );
             });
             allTurnToolResults = executed.results;
@@ -3350,43 +3405,46 @@ ${workflowsContext}\n${trainingContext}\n${bossStyleContext}`,
       return;
     }
 
-    // 2.0C Handle YouTube Video Analysis & Timestamps ("https://youtube.com/..." / "https://youtu.be/..." / "yt ...")
+    // 2.0C Handle YouTube Link Choice Prompt (Summary vs Download as Music vs Download as Video) & Follow-Ups
     const { youtubeService } = await import("./youtubeService");
-    const ytVideoId = youtubeService.extractVideoId(text);
-    if (ytVideoId && !/^(media\s*search|vault\s*search|user\s*a|user\s*b)/i.test(text)) {
-      try {
-        await this.sendMessage(chatId, "🎬 *YouTube Video analyze ho raha hai... (Transcripts & Timestamps)* ⚡");
-        const analysis = await youtubeService.analyzeVideo(ytVideoId);
-
-        let card = `🎬 *YouTube Video Intelligence:* **${analysis.title}**\n`;
-        card += `• 👤 Channel: *${analysis.channelName}*\n`;
-        card += `• 📝 Subtitles / Timed Cues: *${analysis.hasTranscript ? `✅ ${analysis.totalCues} cues extracted` : "⚠️ Auto estimated"}*\n\n`;
-        card += `📌 *Executive Summary:*\n${analysis.summary}\n\n`;
-
-        if (analysis.keyTakeaways && analysis.keyTakeaways.length > 0) {
-          card += `💡 *Key Takeaways & Lessons:*\n`;
-          analysis.keyTakeaways.forEach((t) => {
-            card += `• ${t}\n`;
-          });
-          card += `\n`;
-        }
-
-        if (analysis.chapters && analysis.chapters.length > 0) {
-          card += `⏱️ *Timeline & Chapters (Clickable Timestamps):*\n`;
-          analysis.chapters.slice(0, 8).forEach((ch) => {
-            card += `• [⏱️ ${ch.startFormatted}](${ch.timestampUrl}) — *${ch.title}*\n  _${ch.summary}_\n`;
-          });
-          card += `\n`;
-        }
-
-        card += `👉 _Kisi bhi topic ke baare me poochhein: \`yt ask ${ytVideoId} <aapka sawal>\`_`;
-
-        await this.sendMessage(chatId, card);
-        return;
-      } catch (e: any) {
-        await this.sendMessage(chatId, `❌ YouTube video analysis fail hui: ${e?.message || e}`);
-        return;
-      }
+    try {
+      const { handleYouTubeLinkInteraction } = await import("./videoDownloadService");
+      const ytHandled = await handleYouTubeLinkInteraction({
+        chatId: String(chatId),
+        text,
+        quotedText: repliedMsg?.text || repliedMsg?.caption || "",
+        channels: {
+          sendStatus: async (kind) => {
+            const action = kind === "typing" ? "typing" : kind === "upload_audio" ? "upload_voice" : "upload_video";
+            await this.sendChatAction(chatId, action);
+          },
+          sendText: (msgText) => this.sendMessage(chatId, msgText),
+          sendPromptCard: async (promptText, meta) => {
+            const ytKeyboard = {
+              inline_keyboard: [
+                [
+                  { text: "📝 Summary", callback_data: `yt_choice:summary:${meta.videoId}` },
+                  { text: "🎵 Download as Music", callback_data: `yt_choice:music:${meta.videoId}` },
+                ],
+                [{ text: "🎬 Download as Video", callback_data: `yt_choice:video:${meta.videoId}` }],
+              ],
+            };
+            await this.sendMessage(chatId, promptText, ytKeyboard);
+          },
+          sendAudio: async (audioBuffer, caption, title, artist) => {
+            await this.sendAudio(chatId, audioBuffer, title || "YouTube Audio", caption, artist);
+          },
+          sendVideo: async (videoBuffer, caption) => {
+            const vidRes = await this.sendVideo(chatId, videoBuffer, caption);
+            if (vidRes.error) {
+              await this.sendMessage(chatId, `⚠️ Telegram upload error: ${vidRes.error}\n\n${caption}`);
+            }
+          },
+        },
+      });
+      if (ytHandled) return;
+    } catch (ytErr: any) {
+      console.warn("[TelegramBot] YouTube interactive flow error:", ytErr?.message || ytErr);
     }
 
     // 2.0D Handle "Ask Gemini" YouTube Specific Questions ("yt ask <videoId/url> <question>")
@@ -3751,11 +3809,41 @@ ${workflowsContext}\n${trainingContext}\n${bossStyleContext}`,
       return;
     }
 
+    // 2.3A Full Video Download Fast-Path ("download", "video download", "download <url/song>")
+    try {
+      const { parseVideoDownloadCommand, downloadVideoBuffer } = await import("./videoDownloadService");
+      const quotedReplyText = msg.reply_to_message?.text || msg.reply_to_message?.caption || "";
+      const dlCmd = parseVideoDownloadCommand(text, quotedReplyText);
+      if (dlCmd.matched) {
+        await this.sendMessage(chatId, "🎬 *Full video download kar rahi hoon...* ⏳ _(10-20 seconds)_");
+        await this.sendChatAction(chatId, "upload_video");
+        const dlRes = await downloadVideoBuffer(dlCmd.queryOrUrl, {
+          chatId: String(chatId),
+          quotedText: quotedReplyText,
+        });
+        if (dlRes.success && dlRes.videoBuffer) {
+          const vidRes = await this.sendVideo(chatId, dlRes.videoBuffer, dlRes.message);
+          if (vidRes.error) {
+            await this.sendMessage(
+              chatId,
+              `⚠️ Telegram upload error: ${vidRes.error}\n\n${dlRes.message}`
+            );
+          }
+        } else {
+          await this.sendMessage(chatId, dlRes.message);
+        }
+        return;
+      }
+    } catch (dlErr: any) {
+      console.warn("[TelegramBot] Video download fast-path error:", dlErr?.message || dlErr);
+    }
+
     // 2.3B Handle /song, /music, /preview, and Song Audio Preview on Telegram
     const isExplicitSongPrefix = /^(?:\/song|\/music|\/preview|\/gaana|@song|@music|@gaana)\b/i.test(text.trim());
     const isExplicitSongCommand =
-      /^(?:friday\s+)?(?:gaana|song|music)\s+(?:sunao|chalao|play|bajao|bhejo)(?:\s+.*)?$/i.test(text.trim()) ||
-      /^(?:play|sunao|chalao)\s+(?:gaana|song|music)(?:\s+.*)?$/i.test(text.trim()) ||
+      /^(?:friday\s+)?(?:gaana|gana|song|music)\s+(?:sunao|chalao|play|bajao|bhejo|do|lagao)(?:\s+.*)?$/i.test(text.trim()) ||
+      /^(?:play|sunao|chalao|bajao|bhejo)\s+(?:gaana|gana|song|music)(?:\s+.*)?$/i.test(text.trim()) ||
+      /^.{2,60}\s+(?:gaana|gana|song|music)(?:\s+(?:sunao|chalao|play|bajao|bhejo|do|lagao))?\s*$/i.test(text.trim()) ||
       /^(?:audio\s*preview|music\s*preview|song\s*preview)\s*(?:sunao|chalao|play|bhejo)?$/i.test(text.trim());
 
     const isSongOrPreviewReq = isExplicitSongPrefix || isExplicitSongCommand;
@@ -3764,18 +3852,11 @@ ${workflowsContext}\n${trainingContext}\n${bossStyleContext}`,
       try {
         await this.sendChatAction(chatId, "upload_voice");
         const { whatsappFeatureEngine } = await import("./whatsappFeatureEngine");
-        const songRes = await whatsappFeatureEngine.searchMusicWithLyrics(text, senderName, String(chatId));
-
-        if (songRes.audioBuffer) {
-          await this.sendAudio(chatId, songRes.audioBuffer, songRes.replyText, songRes.trackTitle, songRes.artistName);
-          return;
-        } else if (songRes.previewAudioUrl) {
-          await this.sendAudio(chatId, songRes.previewAudioUrl, songRes.replyText, songRes.trackTitle, songRes.artistName);
-          return;
-        } else {
-          await this.sendMessage(chatId, songRes.replyText);
-          return;
-        }
+        const songRes = await whatsappFeatureEngine.searchMusicWithLyrics(text, senderName, String(chatId), {
+          skipBufferDownload: true,
+        });
+        await this.sendMusicResultToTelegram(chatId, songRes);
+        return;
       } catch (songErr: any) {
         console.warn("[TelegramBot] Song search/preview error:", songErr);
       }
@@ -4550,6 +4631,38 @@ INSTRUCTIONS:
     try {
       await this.callApi("answerCallbackQuery", { callback_query_id: query.id });
 
+      // 0. YouTube Link Choice Inline Buttons ("yt_choice:summary|music|video:<videoId>")
+      if (data.startsWith("yt_choice:")) {
+        const [, actionRaw, videoId] = data.split(":");
+        const action = actionRaw === "summary" || actionRaw === "music" || actionRaw === "video" ? actionRaw : null;
+        if (action && videoId && chatId) {
+          const { executeYouTubeChoiceAction } = await import("./videoDownloadService");
+          await executeYouTubeChoiceAction({
+            chatId: String(chatId),
+            action,
+            videoId,
+            youtubeUrl: `https://www.youtube.com/watch?v=${videoId}`,
+            channels: {
+              sendStatus: async (kind) => {
+                const act = kind === "typing" ? "typing" : kind === "upload_audio" ? "upload_voice" : "upload_video";
+                await this.sendChatAction(chatId, act);
+              },
+              sendText: (msgText) => this.sendMessage(chatId, msgText),
+              sendAudio: async (audioBuffer, caption, title, artist) => {
+                await this.sendAudio(chatId, audioBuffer, title || "YouTube Audio", caption, artist);
+              },
+              sendVideo: async (videoBuffer, caption) => {
+                const vidRes = await this.sendVideo(chatId, videoBuffer, caption);
+                if (vidRes.error) {
+                  await this.sendMessage(chatId, `⚠️ Telegram upload error: ${vidRes.error}\n\n${caption}`);
+                }
+              },
+            },
+          });
+        }
+        return;
+      }
+
       // 1. Mode Selection: 1v1 Personal Chat
       if (data.startsWith("mode_1v1_") || data.startsWith("mode_personal_")) {
         await this.sendMessage(
@@ -4885,13 +4998,29 @@ INSTRUCTIONS:
 
         case "play_music": {
           const { whatsappFeatureEngine } = await import("./whatsappFeatureEngine");
-          const musicRes = await whatsappFeatureEngine.searchMusicWithLyrics(parameters.songQuery, senderName, String(chatId));
-          if (musicRes.audioBuffer) {
-            await this.sendAudio(chatId, musicRes.audioBuffer, musicRes.replyText);
-          } else {
-            await this.sendMessage(chatId, musicRes.replyText || "🎵 Music baj raha hai!");
-          }
+          const musicRes = await whatsappFeatureEngine.searchMusicWithLyrics(
+            parameters.songQuery,
+            senderName,
+            String(chatId),
+            { skipBufferDownload: true }
+          );
+          await this.sendMusicResultToTelegram(chatId, musicRes);
           return { handled: true, replyText: musicRes.replyText };
+        }
+
+        case "download_youtube_video": {
+          const { downloadVideoBuffer } = await import("./videoDownloadService");
+          await this.sendMessage(chatId, "🎬 *Full video download kar rahi hoon...* ⏳");
+          await this.sendChatAction(chatId, "upload_video");
+          const dlRes = await downloadVideoBuffer(String(parameters.queryOrUrl || ""), {
+            chatId: String(chatId),
+          });
+          if (dlRes.success && dlRes.videoBuffer) {
+            await this.sendVideo(chatId, dlRes.videoBuffer, dlRes.message);
+          } else {
+            await this.sendMessage(chatId, dlRes.message);
+          }
+          return { handled: true, replyText: dlRes.message };
         }
 
         case "get_weather": {

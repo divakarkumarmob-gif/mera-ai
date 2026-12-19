@@ -18,6 +18,7 @@ import { GoogleGenAI } from "@google/genai";
 import { db } from "./firebaseAdmin";
 import { contactsService } from "./contactsService";
 import { accurateTimeService } from "./accurateTimeService";
+import { youtubeMusicService } from "./youtubeMusicService";
 
 export interface ScheduledMessageDoc {
   id: string;
@@ -481,6 +482,34 @@ OUTPUT FORMAT:
     return this.chatLastSongMap.get(chatId) || null;
   }
 
+  private async resolvePreferredYouTubeUrl(searchTarget: string, fallbackUrl: string): Promise<string> {
+    try {
+      const { topTrack } = await Promise.race([
+        youtubeMusicService.searchTracks(searchTarget, 1),
+        new Promise<{ topTrack: null }>((resolve) => setTimeout(() => resolve({ topTrack: null }), 2500)),
+      ]);
+      if (topTrack?.videoId) {
+        return `https://www.youtube.com/watch?v=${topTrack.videoId}`;
+      }
+      if (topTrack?.youtubeUrl && /watch\?v=/.test(topTrack.youtubeUrl)) {
+        return topTrack.youtubeUrl;
+      }
+    } catch {
+      // Fall back to search URL cleanly
+    }
+    return fallbackUrl;
+  }
+
+  private formatMusicPlatformLinks(ytUrl?: string, spotifyUrl?: string): string {
+    return [
+      ytUrl ? `▶️ *YouTube:* ${ytUrl}` : "",
+      spotifyUrl ? `🟢 *Spotify:* ${spotifyUrl}` : "",
+      `🎬 _Full Video download karne ke liye type karein:_ *"download"*`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
   public decryptJioSaavnMediaUrl(encryptedUrl: string): string | null {
     if (!encryptedUrl) return null;
     try {
@@ -495,18 +524,82 @@ OUTPUT FORMAT:
     }
   }
 
+  /**
+   * Resolves a direct JioSaavn stream URL + metadata WITHOUT downloading the audio bytes into RAM.
+   */
+  public async findJioSaavnStreamUrl(searchTarget: string): Promise<{
+    mediaUrl: string | null;
+    songTitle?: string;
+    artist?: string;
+  }> {
+    try {
+      const { jioSaavnService } = await import("./jioSaavnService");
+      const res = await jioSaavnService.searchSong(searchTarget, 3);
+      if (res.success && Array.isArray(res.songs)) {
+        for (const song of res.songs) {
+          const bestUrl = song.audio160kbps || song.audio96kbps || song.audio320kbps;
+          if (bestUrl) {
+            return {
+              mediaUrl: bestUrl,
+              songTitle: song.songName,
+              artist: song.artistName,
+            };
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("[WhatsAppFeatureEngine] JioSaavn stream URL resolve warning:", e);
+    }
+    return { mediaUrl: null };
+  }
+
   public async fetchJioSaavnFullSongAudio(searchTarget: string): Promise<{
     audioBuffer: Buffer | null;
     mediaUrl: string | null;
     songTitle?: string;
     artist?: string;
   }> {
+    // 1. Prefer verified JioSaavnService (returns decrypted 320/160/96 kbps aac.saavncdn.com streams)
+    try {
+      const { jioSaavnService } = await import("./jioSaavnService");
+      const res = await jioSaavnService.searchSong(searchTarget, 3);
+      if (res.success && Array.isArray(res.songs)) {
+        for (const song of res.songs) {
+          const candidates = [song.audio160kbps, song.audio96kbps, song.audio320kbps].filter(Boolean);
+          for (const streamUrl of candidates) {
+            try {
+              const audioRes = await fetch(streamUrl, {
+                headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+                signal: AbortSignal.timeout(12000),
+              });
+              if (!audioRes.ok) continue;
+              const ab = await audioRes.arrayBuffer();
+              // Must be >50KB and <=18MB so WhatsApp/Telegram deliver cleanly
+              if (ab.byteLength > 50_000 && ab.byteLength <= 18 * 1024 * 1024) {
+                return {
+                  audioBuffer: Buffer.from(ab),
+                  mediaUrl: streamUrl,
+                  songTitle: song.songName,
+                  artist: song.artistName,
+                };
+              }
+            } catch {
+              // try next bitrate / track
+            }
+          }
+        }
+      }
+    } catch (jioSvcErr) {
+      console.warn("[WhatsAppFeatureEngine] jioSaavnService fetch warning:", jioSvcErr);
+    }
+
+    // 2. Fallback direct JioSaavn API call
     try {
       const searchRes = await fetch(
-        `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&n=5&p=1&q=${encodeURIComponent(searchTarget)}&_marker=0&ctx=android&api_version=4`,
+        `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&n=5&p=1&q=${encodeURIComponent(searchTarget)}&_marker=0&ctx=web6dot0&api_version=4`,
         {
           headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             "Accept": "application/json",
           },
           signal: AbortSignal.timeout(6000),
@@ -530,11 +623,11 @@ OUTPUT FORMAT:
               if (directUrl) {
                 const audioRes = await fetch(directUrl, {
                   headers: { "User-Agent": "Mozilla/5.0" },
-                  signal: AbortSignal.timeout(15000),
+                  signal: AbortSignal.timeout(12000),
                 });
                 if (audioRes.ok) {
                   const ab = await audioRes.arrayBuffer();
-                  if (ab.byteLength > 100000) { // at least 100KB full song
+                  if (ab.byteLength > 50_000 && ab.byteLength <= 18 * 1024 * 1024) {
                     return {
                       audioBuffer: Buffer.from(ab),
                       mediaUrl: directUrl,
@@ -619,9 +712,15 @@ OUTPUT FORMAT:
     const jioResult = await this.fetchJioSaavnFullSongAudio(searchTarget);
 
     if (jioResult.audioBuffer && jioResult.audioBuffer.length > 0) {
+      const resolvedSpotify =
+        lastSong?.spotifyUrl || `https://open.spotify.com/search/${encodeURIComponent(searchTarget)}`;
+      const resolvedYt = await this.resolvePreferredYouTubeUrl(searchTarget, ytUrl);
+      const linksBlock = this.formatMusicPlatformLinks(resolvedYt, resolvedSpotify);
       const successCard = `🎵 *FRIDAY FULL SONG PLAYER* 🎧✨
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 🎶 *Music:* ${targetTitle}
+━━━━━━━━━━━━━━━━━━━━━━━━━━
+${linksBlock}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 🎧 _Pura gaana JioSaavn se download karke bhej diya gaya hai! Enjoy ${requesterName}!_ 🔊🔥`;
 
@@ -930,9 +1029,13 @@ Respond ONLY with valid JSON in this exact structure:
       year: current.year || "",
     });
 
+    const nextSpotifyUrl = `https://open.spotify.com/search/${encodeURIComponent(current.title + " " + current.artist)}`;
+    const nextLinksBlock = this.formatMusicPlatformLinks(current.ytUrl, nextSpotifyUrl);
     const replyText = `🎧 *FRIDAY AUDIO PREVIEW (#${songNum}/${total})* 🔊✨
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 🎶 *Music:* ${current.title}
+━━━━━━━━━━━━━━━━━━━━━━━━━━
+${nextLinksBlock}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 💡 _Pura gaana sunne ke liye type karein "link"_
 👉 _Agla preview sunne ke liye type karein "next"_ (${songNum === total ? "1st gaana wapas aayega" : `#${songNum + 1} gaana`})
@@ -1005,7 +1108,12 @@ Respond ONLY with valid JSON in this exact structure:
     );
   }
 
-  public async searchMusicWithLyrics(query: string, requesterName = "Boss", chatId?: string): Promise<{
+  public async searchMusicWithLyrics(
+    query: string,
+    requesterName = "Boss",
+    chatId?: string,
+    options?: { skipBufferDownload?: boolean }
+  ): Promise<{
     replyText: string;
     trackTitle: string;
     artistName: string;
@@ -1093,6 +1201,13 @@ Respond ONLY with valid JSON in this exact structure:
 
             const categoryName = json.categoryName || searchClean;
 
+            const firstQuery = `${compiledPlaylist[0].title} ${compiledPlaylist[0].artist}`.trim();
+            compiledPlaylist[0].ytUrl = await this.resolvePreferredYouTubeUrl(
+              firstQuery,
+              compiledPlaylist[0].ytUrl
+            );
+            const firstSpotifyUrl = `https://open.spotify.com/search/${encodeURIComponent(firstQuery)}`;
+
             if (chatId) {
               this.chatPlaylistMap.set(chatId, {
                 playlist: compiledPlaylist,
@@ -1104,30 +1219,45 @@ Respond ONLY with valid JSON in this exact structure:
                 title: compiledPlaylist[0].title,
                 artist: compiledPlaylist[0].artist,
                 ytUrl: compiledPlaylist[0].ytUrl,
-                spotifyUrl: `https://open.spotify.com/search/${encodeURIComponent(compiledPlaylist[0].title + " " + compiledPlaylist[0].artist)}`,
+                spotifyUrl: firstSpotifyUrl,
               });
             }
 
-            // Fetch 30-sec audio preview of 1st Song
+            // Always resolve audio for 1st Song (URL-only if skipBufferDownload, else Buffer)
             let audioBuffer: Buffer | null = null;
             let previewAudioUrl = "";
             try {
-              const itunesRes = await fetch(
-                `https://itunes.apple.com/search?term=${encodeURIComponent(compiledPlaylist[0].title + " " + compiledPlaylist[0].artist)}&media=music&entity=song&limit=1`,
-                { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(3500) }
-              );
-              if (itunesRes.ok) {
-                const itunesData: any = await itunesRes.json();
-                previewAudioUrl = itunesData.results?.[0]?.previewUrl || "";
-                if (previewAudioUrl && isPreviewReq) {
-                  const audioFetch = await fetch(previewAudioUrl, { signal: AbortSignal.timeout(8000) });
-                  if (audioFetch.ok) {
-                    audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
-                  }
+              if (options?.skipBufferDownload) {
+                const jioUrl = await this.findJioSaavnStreamUrl(firstQuery);
+                previewAudioUrl = jioUrl.mediaUrl || "";
+              } else {
+                const jioFirst = await this.fetchJioSaavnFullSongAudio(firstQuery);
+                if (jioFirst.audioBuffer) {
+                  audioBuffer = jioFirst.audioBuffer;
+                  previewAudioUrl = jioFirst.mediaUrl || "";
                 }
               }
-            } catch (itErr) {
-              console.warn("[WhatsAppFeatureEngine] Category 1st song audio preview warning:", itErr);
+            } catch {}
+
+            if (!audioBuffer && !previewAudioUrl) {
+              try {
+                const itunesRes = await fetch(
+                  `https://itunes.apple.com/search?term=${encodeURIComponent(compiledPlaylist[0].title + " " + compiledPlaylist[0].artist)}&media=music&entity=song&limit=1`,
+                  { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(3500) }
+                );
+                if (itunesRes.ok) {
+                  const itunesData: any = await itunesRes.json();
+                  previewAudioUrl = itunesData.results?.[0]?.previewUrl || "";
+                  if (previewAudioUrl && !options?.skipBufferDownload) {
+                    const audioFetch = await fetch(previewAudioUrl, { signal: AbortSignal.timeout(8000) });
+                    if (audioFetch.ok) {
+                      audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
+                    }
+                  }
+                }
+              } catch (itErr) {
+                console.warn("[WhatsAppFeatureEngine] Category 1st song audio preview warning:", itErr);
+              }
             }
 
             const playlistLines = compiledPlaylist.map((s: any, idx: number) => {
@@ -1136,9 +1266,12 @@ Respond ONLY with valid JSON in this exact structure:
               return `${idx + 1}️⃣ *${s.title}*${previewTag}`;
             }).join("\n");
 
+            const playlistLinksBlock = this.formatMusicPlatformLinks(compiledPlaylist[0].ytUrl, firstSpotifyUrl);
             const card = `🎧 *FRIDAY TOP 5 RECOMMENDATIONS: ${categoryName.toUpperCase()}* 🎵✨
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 ${playlistLines}
+━━━━━━━━━━━━━━━━━━━━━━━━━━
+${playlistLinksBlock}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 💡 _Pura gaana sunne ke liye type karein "link"_
 👉 _Agla gaana sunne ke liye type karein "next"_
@@ -1196,20 +1329,30 @@ ${playlistLines}
       console.warn("[WhatsAppFeatureEngine] iTunes search warning:", itunesErr);
     }
 
-    // Step 1B: Fallback to JioSaavn if previewAudioUrl is not found from iTunes
-    if (!previewAudioUrl && isPreviewReq) {
-      try {
-        const { jioSaavnService } = await import("./jioSaavnService");
-        const saavnRes = await jioSaavnService.searchSong(searchClean, 1);
-        if (saavnRes.songs && saavnRes.songs.length > 0) {
-          const s = saavnRes.songs[0];
-          previewAudioUrl = s.audio320kbps || s.audio160kbps || s.audio96kbps || "";
-          if (s.songName && (!trackTitle || trackTitle === searchClean)) trackTitle = s.songName;
-          if (s.artistName && (!artistName || artistName === "Various Artists")) artistName = s.artistName;
+    // Step 1B: Always resolve JioSaavn full song (URL-only when skipBufferDownload=true, else Buffer)
+    let audioBuffer: Buffer | null = null;
+    let isFullSongAudio = false;
+    try {
+      if (options?.skipBufferDownload) {
+        const jioStream = await this.findJioSaavnStreamUrl(searchClean);
+        if (jioStream.mediaUrl) {
+          isFullSongAudio = true;
+          previewAudioUrl = jioStream.mediaUrl;
+          if (jioStream.songTitle && (!trackTitle || trackTitle === searchClean)) trackTitle = jioStream.songTitle;
+          if (jioStream.artist && (!artistName || artistName === "Various Artists")) artistName = jioStream.artist;
         }
-      } catch (saavnErr) {
-        console.warn("[WhatsAppFeatureEngine] JioSaavn preview search warning:", saavnErr);
+      } else {
+        const jioFull = await this.fetchJioSaavnFullSongAudio(searchClean);
+        if (jioFull.audioBuffer && jioFull.audioBuffer.length > 0) {
+          audioBuffer = jioFull.audioBuffer;
+          isFullSongAudio = true;
+          previewAudioUrl = jioFull.mediaUrl || previewAudioUrl;
+          if (jioFull.songTitle && (!trackTitle || trackTitle === searchClean)) trackTitle = jioFull.songTitle;
+          if (jioFull.artist && (!artistName || artistName === "Various Artists")) artistName = jioFull.artist;
+        }
       }
+    } catch (saavnErr) {
+      console.warn("[WhatsAppFeatureEngine] JioSaavn audio search warning:", saavnErr);
     }
 
     // Step 2: Query Gemini AI for accurate Hindi/Bollywood/Regional song context, lyrics snippet & movie details
@@ -1253,7 +1396,8 @@ Respond ONLY with valid JSON in this exact structure:
 
     // Step 3: Platform Intent Detection (YouTube is DEFAULT Priority)
     const searchTarget = `${trackTitle} ${artistName}`.trim();
-    const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchTarget + " official song")}`;
+    const fallbackYtSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchTarget + " official song")}`;
+    const ytSearchUrl = await this.resolvePreferredYouTubeUrl(searchTarget, fallbackYtSearchUrl);
     const spotifyUrl = `https://open.spotify.com/search/${encodeURIComponent(searchTarget)}`;
 
     // Record last song into chat memory & search session
@@ -1283,28 +1427,35 @@ Respond ONLY with valid JSON in this exact structure:
       });
     }
 
-    // Fetch Audio Preview Buffer if preview requested
-    let audioBuffer: Buffer | null = null;
-    if (previewAudioUrl && isPreviewReq) {
+    // Download iTunes 30s audio preview buffer if JioSaavn full song wasn't available and buffer download is allowed
+    if (!audioBuffer && previewAudioUrl && !options?.skipBufferDownload) {
       try {
         const audioFetchRes = await fetch(previewAudioUrl, { signal: AbortSignal.timeout(8000) });
         if (audioFetchRes.ok) {
           const ab = await audioFetchRes.arrayBuffer();
-          audioBuffer = Buffer.from(ab);
+          if (ab.byteLength > 10_000) {
+            audioBuffer = Buffer.from(ab);
+          }
         }
       } catch (audioErr) {
         console.warn("[WhatsAppFeatureEngine] Failed to download audio preview buffer:", audioErr);
       }
     }
 
-    if (isPreviewReq || audioBuffer) {
-      const previewCard = `🎧 *FRIDAY AUDIO PREVIEW* 🔊✨
+    if (audioBuffer || (options?.skipBufferDownload && previewAudioUrl) || isPreviewReq) {
+      const headerTitle = isFullSongAudio ? "🎵 *FRIDAY FULL SONG PLAYER* 🎧✨" : "🎧 *FRIDAY AUDIO PREVIEW* 🔊✨";
+      const linksBlock = this.formatMusicPlatformLinks(ytSearchUrl, spotifyUrl);
+      const footerTip = isFullSongAudio
+        ? `🎧 _Pura gaana audio bhej diya gaya hai! Enjoy ${requesterName}!_ 🔊🔥`
+        : `💡 _30s preview audio bhej diya gaya hai! Enjoy ${requesterName}!_`;
+      const previewCard = `${headerTitle}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 🎶 *Music:* ${trackTitle}
+🎤 *Artist:* ${artistName}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-💡 _Pura gaana sunne ke liye type karein "link"_
+${linksBlock}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-🎧 _Gaana suniye aur vibe kijiye ${requesterName}! Volume UP!_ 🔊🔥`;
+${footerTip}`;
 
       return {
         replyText: previewCard,
@@ -1319,13 +1470,14 @@ Respond ONLY with valid JSON in this exact structure:
       };
     }
 
-    // Default Direct Search (YouTube Link only)
+    // Default Direct Search (YouTube + Spotify Links)
+    const fallbackLinksBlock = this.formatMusicPlatformLinks(ytSearchUrl, spotifyUrl);
     const card = `🎵 *FRIDAY AI SONG RADAR* 🎬🎧
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 🎶 *Music:* ${trackTitle}
+🎤 *Artist:* ${artistName}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-▶️ *YouTube Link:*
-${ytSearchUrl}
+${fallbackLinksBlock}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 💡 _(Preview sunne ke liye type karein: "@song ${trackTitle} preview")_
 🎧 _Gaana suniye aur vibe kijiye ${requesterName}! Volume UP!_ 🔊🔥`;

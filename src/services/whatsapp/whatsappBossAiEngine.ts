@@ -532,6 +532,18 @@ ${recentChatMedia.ocrText ? `- Extracted OCR Text: ${recentChatMedia.ocrText}` :
         },
       },
       {
+        name: "download_youtube_video",
+        description: "Download full MP4 video OR audio/music (MP3/M4A) of a YouTube URL, Spotify URL, or song when Boss says 'download', 'download as music', 'download as video', 'music', 'video', etc.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            queryOrUrl: { type: "STRING", description: "YouTube/Spotify URL or song name; empty string if referring to the last song." },
+            mode: { type: "STRING", description: "'video' for MP4 video (default) or 'audio' for audio/music download." },
+          },
+          required: [],
+        },
+      },
+      {
         name: "lookup_phone_number_details",
         description: "Perform telecom intelligence, carrier/circle extraction, Truecaller OSINT lookup, contact match, WhatsApp identity, and spam risk analysis on any phone number (e.g. 10-digit Indian mobile number). Use whenever Boss asks 'ye number kiska hai', '98xxxx ki details nikalo', 'check phone number', 'lookup 98xxxx', etc.",
         parameters: {
@@ -2294,19 +2306,70 @@ This format MUST be used:
 
         if (toolName === "search_or_play_music") {
           const songRes = await whatsappFeatureEngine.searchMusicWithLyrics(args.songQuery, senderName, replyJid);
+          let audioSent = false;
           if (songRes.audioBuffer && sendVoiceFn) {
             try {
-              await sendVoiceFn(replyJid, songRes.audioBuffer, messageKey, "audio/mp4");
+              const sendRes = await sendVoiceFn(replyJid, songRes.audioBuffer, messageKey, "audio/mp4");
+              audioSent = sendRes?.success !== false;
             } catch (vErr) {
-              console.warn("[WhatsAppBossAI] Failed to send song preview audio:", vErr);
+              console.warn("[WhatsAppBossAI] Failed to send song audio:", vErr);
             }
           }
           return {
             success: true,
+            audioSent,
             trackTitle: songRes.trackTitle,
             artist: songRes.artistName,
+            ytUrl: songRes.ytUrl,
+            spotifyUrl: songRes.spotifyUrl,
             card: songRes.replyText,
-            message: `Song preview for "${songRes.trackTitle}" dispatched to Boss DK.`,
+            message: audioSent
+              ? `Audio file for "${songRes.trackTitle}" by ${songRes.artistName} ALREADY SENT to Boss! Always include YouTube (${songRes.ytUrl}) and Spotify (${songRes.spotifyUrl}) links and tell Boss they can reply "download" for the full video.`
+              : `Audio file download nahi ho paya; Boss ko "${songRes.trackTitle}" ka YouTube (${songRes.ytUrl}) aur Spotify (${songRes.spotifyUrl}) link crisp line me bhej dein (reply "download" for full video).`,
+          };
+        }
+
+        if (toolName === "download_youtube_video") {
+          const { downloadAudioBuffer, downloadVideoBuffer } = await import("../videoDownloadService");
+          const mode = String(args?.mode || "").toLowerCase() === "audio" ? "audio" : "video";
+          if (mode === "audio") {
+            const audRes = await downloadAudioBuffer(String(args?.queryOrUrl || ""), {
+              chatId: replyJid,
+            });
+            if (audRes.success && audRes.audioBuffer && sendVoiceFn) {
+              await sendVoiceFn(replyJid, audRes.audioBuffer, messageKey, audRes.mimeType || "audio/mp4");
+              return {
+                success: true,
+                audioSent: true,
+                title: audRes.title,
+                ytUrl: audRes.youtubeUrl,
+                fileSizeMB: audRes.fileSizeMB,
+                message: `Audio/Music (${audRes.fileSizeMB} MB) for "${audRes.title}" ALREADY SENT to Boss!`,
+              };
+            }
+            return { success: false, audioSent: false, error: audRes.message, message: audRes.message };
+          }
+          const dlRes = await downloadVideoBuffer(String(args?.queryOrUrl || ""), {
+            chatId: replyJid,
+          });
+          if (dlRes.success && dlRes.videoBuffer && sendVideoFn) {
+            const caption = `🎬 *${dlRes.title || "Video"}*${dlRes.artist ? ` — ${dlRes.artist}` : ""} (${dlRes.fileSizeMB} MB)\n▶️ YouTube: ${dlRes.youtubeUrl || ""}\n🟢 Spotify: ${dlRes.spotifyUrl || ""}`;
+            await sendVideoFn(replyJid, dlRes.videoBuffer, caption, messageKey);
+            return {
+              success: true,
+              videoSent: true,
+              title: dlRes.title,
+              ytUrl: dlRes.youtubeUrl,
+              spotifyUrl: dlRes.spotifyUrl,
+              fileSizeMB: dlRes.fileSizeMB,
+              message: `Full MP4 video (${dlRes.fileSizeMB} MB) for "${dlRes.title}" ALREADY SENT to Boss!`,
+            };
+          }
+          return {
+            success: false,
+            videoSent: false,
+            error: dlRes.message,
+            message: dlRes.message,
           };
         }
 
